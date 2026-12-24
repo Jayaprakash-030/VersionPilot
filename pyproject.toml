@@ -34,8 +34,12 @@ dependencies = [
 [project.optional-dependencies]
 # MCP server (versionpilot-mcp). Uses the 2.x SDK API (MCPServer).
 mcp = ["mcp>=2.0,<3"]
+# Old-vs-new API comparison (app/analysis/api_diff.py). Without it the
+# comparison reports "unavailable" and everything else still works.
+api-diff = ["griffe>=1.7,<3"]
 dev = [
     "pytest>=8.0.0",
+    "griffe>=1.7,<3",
     # Needed by eval fixtures (eval/fixtures/migration_cases)
     "markupsafe>=2.0",
     "urllib3>=2.0",

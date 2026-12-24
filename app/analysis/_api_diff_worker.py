@@ -1,0 +1,566 @@
+"""Compare two downloaded versions of a package with griffe, in a separate process.
+
+api_diff.py starts this file with ``python -I`` and a time limit, so that
+loading a large or odd package can never hang or crash VersionPilot itself.
+It imports only griffe and the standard library, never VersionPilot.
+
+It reads one JSON request from standard input and writes one JSON answer to
+standard output. Two kinds of request:
+
+- {"action": "compare", "old_dirs": [...], "new_dirs": [...], "modules": [...],
+  "allow_inspection": false, "old_dump": null, "new_dump": null}
+  loads each listed top-level module from the old and the new folders and
+  lists what changed.
+- {"action": "dump", "dirs": [...], "modules": [...]} loads the modules with
+  inspection allowed (griffe imports compiled modules to read them) and
+  returns their griffe JSON. api_diff.py runs this, one version per process,
+  only when inspection is turned on.
+
+By default griffe reads the source and stub (.pyi) files without running
+any of the package's code ("static loading").
+"""
+from __future__ import annotations
+
+import difflib
+import heapq
+import json
+import logging
+import sys
+from typing import Any
+
+import griffe
+
+# Kinds of change griffe reports that VersionPilot turns into rules, with
+# how serious each is for code that uses the old API. A changed attribute
+# value (such as a version string) and a changed return type are left out:
+# the first is noise and the second griffe does not check yet.
+SEVERITY = {
+    "OBJECT_REMOVED": "high",
+    "PARAMETER_REMOVED": "high",
+    "PARAMETER_ADDED_REQUIRED": "high",
+    "PARAMETER_CHANGED_REQUIRED": "high",
+    "PARAMETER_CHANGED_KIND": "high",
+    "PARAMETER_MOVED": "high",
+    "OBJECT_CHANGED_KIND": "medium",
+    "CLASS_REMOVED_BASE": "medium",
+    "PARAMETER_CHANGED_DEFAULT": "low",
+    "ATTRIBUTE_CHANGED_TYPE": "low",
+}
+
+MAX_CHANGES = 3000
+MAX_NAME_INDEX = 200_000
+RENAME_CUTOFF = 0.75
+
+
+class _CountingHandler(logging.Handler):
+    """Count griffe's warnings and keep the first few, so the answer can say how clean the load was."""
+
+    def __init__(self) -> None:
+        super().__init__(level=logging.WARNING)
+        self.count = 0
+        self.samples: list[str] = []
+
+    def emit(self, record: logging.LogRecord) -> None:
+        self.count += 1
+        if len(self.samples) < 5:
+            self.samples.append(record.getMessage()[:200])
+
+
+# Folders that hold a package's own test suite, which pandas and others ship
+# inside the package. Their contents are not API anyone imports.
+TEST_PARTS = frozenset({"tests", "test", "conftest"})
+
+
+def _is_private_path(path: str) -> bool:
+    """True when any part of a dotted path starts with "_" (dunder names like __init__ do not count) or is a test folder."""
+    for part in path.split("."):
+        if part in TEST_PARTS:
+            return True
+        if part.startswith("_") and not (part.startswith("__") and part.endswith("__")):
+            return True
+    return False
+
+
+def _load(module: str, dirs: list[str], allow_inspection: bool) -> Any:
+    """Load one top-level module from the given folders only."""
+    return griffe.load(
+        module,
+        search_paths=dirs,
+        allow_inspection=allow_inspection,
+        store_source=False,
+        resolve_aliases=False,
+    )
+
+
+def _from_dump(text: str) -> Any:
+    """Rebuild a griffe tree from its JSON so aliases inside it can still be resolved."""
+    module = json.loads(text, object_hook=griffe.json_decoder)
+    collection = griffe.ModulesCollection()
+    collection.members[module.name] = module
+    # griffe has no public way to attach a collection to a decoded tree.
+    module._modules_collection = collection  # noqa: SLF001
+    return module
+
+
+def _lookup(root: Any, path: str) -> Any | None:
+    """Find an object by its full dotted path inside a loaded tree, or None."""
+    if path == root.path:
+        return root
+    prefix = root.path + "."
+    if not path.startswith(prefix):
+        return None
+    try:
+        return root[path[len(prefix):]]
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _walk(root: Any, limit: int = MAX_NAME_INDEX):
+    """Yield (object, is_alias) for every member reachable through modules and classes, once each."""
+    stack = [root]
+    seen: set[str] = set()
+    count = 0
+    while stack and count < limit:
+        obj = stack.pop()
+        try:
+            members = list(obj.members.values())
+        except Exception:  # noqa: BLE001
+            continue
+        for member in members:
+            count += 1
+            try:
+                if member.is_alias:
+                    yield member, True
+                    continue
+                yield member, False
+                if member.path in seen:
+                    continue
+                seen.add(member.path)
+                if member.is_module or member.is_class:
+                    stack.append(member)
+            except Exception:  # noqa: BLE001
+                continue
+
+
+def _alias_map(root: Any) -> dict[str, list[str]]:
+    """Map each object path to the public alias paths that point at it (pandas.core.frame.DataFrame -> [pandas.DataFrame])."""
+    found: dict[str, list[str]] = {}
+    top = root.path.split(".")[0]
+    for member, is_alias in _walk(root):
+        if not is_alias:
+            continue
+        try:
+            target = member.target_path
+        except Exception:  # noqa: BLE001
+            continue
+        if not target or target == member.path:
+            continue
+        if not target.startswith(top + "."):
+            continue
+        if (member.path + ".").startswith(target + "."):
+            continue  # points at a parent module, as with "import pandas" inside pandas
+        found.setdefault(target, []).append(member.path)
+    return found
+
+
+MAX_PUBLIC_PATHS = 6
+
+
+def _public_paths(path: str, aliases: dict[str, list[str]]) -> list[str]:
+    """The ways user code can name an object: its own path if public, plus every public alias of it or of a parent.
+
+    Aliases are followed through chains: pandas.DataFrame points at
+    pandas.core.api.DataFrame, which points at pandas.core.frame.DataFrame,
+    so a change to pandas.core.frame.DataFrame.append is also listed as
+    pandas.DataFrame.append. Shorter paths come first.
+    """
+    found: set[str] = set()
+    heap: list[tuple[int, str]] = [(path.count("."), path)]
+    explored: set[str] = set()
+    while heap and len(explored) < 600:
+        _, current = heapq.heappop(heap)
+        if current in explored:
+            continue
+        explored.add(current)
+        if not _is_private_path(current):
+            found.add(current)
+        parts = current.split(".")
+        for cut in range(len(parts), 0, -1):
+            prefix = ".".join(parts[:cut])
+            rest = ".".join(parts[cut:])
+            for alias in aliases.get(prefix, []):
+                candidate = f"{alias}.{rest}" if rest else alias
+                if candidate not in explored:
+                    heapq.heappush(heap, (candidate.count("."), candidate))
+    ordered = sorted(found, key=lambda p: (p.count("."), p))
+    return ordered[:MAX_PUBLIC_PATHS]
+
+
+def _kind_name(obj: Any) -> str:
+    """"function", "class", "module" or "attribute" for a griffe object."""
+    try:
+        return obj.kind.value
+    except Exception:  # noqa: BLE001
+        return "object"
+
+
+def _positional_names(func: Any) -> list[str]:
+    """Names of the parameters a caller fills by position, as callers see them.
+
+    For __init__ and class methods the first parameter (self or cls) is
+    dropped, because the caller never passes it.
+    """
+    params = list(func.parameters)
+    labels = set(getattr(func, "labels", set()) or set())
+    if params and (func.name == "__init__" or "classmethod" in labels):
+        params = params[1:]
+    return [
+        p.name
+        for p in params
+        if p.kind in (griffe.ParameterKind.positional_only, griffe.ParameterKind.positional_or_keyword)
+    ]
+
+
+def _position(func: Any | None, name: str) -> int | None:
+    """The 0-based slot a parameter fills when passed by position, or None."""
+    if func is None:
+        return None
+    try:
+        names = _positional_names(func)
+    except Exception:  # noqa: BLE001
+        return None
+    return names.index(name) if name in names else None
+
+
+def _call_target(path: str, func: Any | None) -> str:
+    """The path callers use: the class for __init__, the function itself otherwise."""
+    if func is not None and func.name == "__init__":
+        return path.rsplit(".", 1)[0]
+    if path.endswith(".__init__"):
+        return path[: -len(".__init__")]
+    return path
+
+
+def _param_kind(param: Any) -> str:
+    try:
+        return param.kind.value
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+def _default(param: Any) -> str | None:
+    value = getattr(param, "default", None)
+    return None if value is None else str(value)
+
+
+def _call_check(kind: str, old_param: Any, new_param: Any, old_func: Any, new_func: Any) -> dict[str, Any]:
+    """Describe a signature change as something a call can be checked against."""
+    name = (old_param or new_param).name
+    check: dict[str, Any] = {"param": name, "position": _position(old_func, name)}
+    if kind == "PARAMETER_REMOVED":
+        check["check"] = "removed"
+    elif kind == "PARAMETER_MOVED":
+        check["check"] = "moved"
+    elif kind in ("PARAMETER_ADDED_REQUIRED", "PARAMETER_CHANGED_REQUIRED"):
+        check["check"] = "now_required"
+        check["new_position"] = _position(new_func, name)
+    elif kind == "PARAMETER_CHANGED_DEFAULT":
+        check["check"] = "default_changed"
+        check["old_default"] = _default(old_param)
+        check["new_default"] = _default(new_param)
+    elif kind == "PARAMETER_CHANGED_KIND":
+        old_kind, new_kind = _param_kind(old_param), _param_kind(new_param)
+        check["old_kind"], check["new_kind"] = old_kind, new_kind
+        if new_kind == "keyword-only":
+            check["check"] = "keyword_only_now"
+        elif new_kind == "positional-only":
+            check["check"] = "positional_only_now"
+        else:
+            check["check"] = "signature_changed"
+    else:
+        check["check"] = "signature_changed"
+    return check
+
+
+def _describe(kind: str, symbol: str, check: dict[str, Any] | None) -> str:
+    """One plain sentence describing the change, used as the rule's note."""
+    if check is None:
+        return {
+            "OBJECT_REMOVED": f"{symbol} no longer exists in the new version",
+            "OBJECT_CHANGED_KIND": f"{symbol} changed kind (for example from a function to a class)",
+            "CLASS_REMOVED_BASE": f"{symbol} lost a parent class",
+            "ATTRIBUTE_CHANGED_TYPE": f"{symbol} changed type",
+        }.get(kind, f"{symbol} changed")
+    param = check["param"]
+    return {
+        "removed": f"{symbol}: argument '{param}' was removed",
+        "moved": f"{symbol}: argument '{param}' moved to a different position",
+        "now_required": f"{symbol}: argument '{param}' is now required",
+        "default_changed": (
+            f"{symbol}: the default of '{param}' changed from {check.get('old_default')} "
+            f"to {check.get('new_default')}"
+        ),
+        "keyword_only_now": f"{symbol}: argument '{param}' can now only be passed by name",
+        "positional_only_now": f"{symbol}: argument '{param}' can no longer be passed by name",
+    }.get(check["check"], f"{symbol}: the way '{param}' is passed changed")
+
+
+def _name_index(root: Any) -> dict[str, list[str]]:
+    """Map each public object name in a tree to the paths where it is defined (not aliases)."""
+    index: dict[str, list[str]] = {}
+    for member, is_alias in _walk(root):
+        if is_alias:
+            continue
+        try:
+            path = member.path
+        except Exception:  # noqa: BLE001
+            continue
+        if _is_private_path(path):
+            continue
+        index.setdefault(member.name, []).append(path)
+    return index
+
+
+def _same_kind(old_obj: Any, new_obj: Any) -> bool:
+    """True when two objects are the same kind (both functions, both classes...), or either kind is unknown."""
+    try:
+        old_kind = None if old_obj is None or old_obj.is_alias else old_obj.kind
+        new_kind = None if new_obj is None or new_obj.is_alias else new_obj.kind
+    except Exception:  # noqa: BLE001
+        return True
+    return old_kind is None or new_kind is None or old_kind == new_kind
+
+
+def _hint_for_removed(
+    path: str, old_root: Any, new_root: Any, new_index: dict[str, list[str]]
+) -> tuple[str, str]:
+    """Guess where a removed object went: a similar name newly added in the same place, or the same name elsewhere.
+
+    Only names that did not exist in the old version count as a rename, so
+    an older, different function with a similar name is never suggested.
+    The "same name elsewhere" guess is only made for module-level objects
+    (not methods), and only when exactly one place has that name.
+
+    Returns:
+        (replacement, reason), or ("", "") when there is no good guess.
+    """
+    parent_path, _, name = path.rpartition(".")
+    new_parent = _lookup(new_root, parent_path) if parent_path else None
+    old_parent = _lookup(old_root, parent_path) if parent_path else None
+    if new_parent is not None:
+        try:
+            old_names = set(old_parent.all_members) if old_parent is not None else set()
+            added = [n for n in new_parent.all_members if not n.startswith("_") and n not in old_names]
+        except Exception:  # noqa: BLE001
+            added = []
+        old_obj = _lookup(old_root, path)
+        for candidate in difflib.get_close_matches(name, added, n=3, cutoff=RENAME_CUTOFF):
+            new_obj = _lookup(new_root, f"{parent_path}.{candidate}")
+            if _same_kind(old_obj, new_obj):
+                return f"{parent_path}.{candidate}", "renamed"
+    if old_parent is None or not getattr(old_parent, "is_module", False):
+        return "", ""
+    others = [p for p in new_index.get(name, []) if p != path]
+    others = [p for p in others if getattr(_lookup(new_root, p.rpartition(".")[0]), "is_module", False)]
+    if len(others) == 1:
+        return others[0], "moved"
+    return "", ""
+
+
+def _removed_aliases(old_root: Any, new_root: Any) -> list[tuple[str, str]]:
+    """Find imports like ``from pkg import name`` that worked in the old version and not in the new one.
+
+    griffe skips names a module only imports (an alias) unless the module
+    lists them in __all__, but user code often imports them from there
+    (pandas.DataFrame is really pandas.core.frame.DataFrame). An alias that
+    is gone from its module in the new version is reported here, with the
+    object's path in the new version when it still exists.
+
+    Returns:
+        (alias path, where the object is now or "") pairs.
+    """
+    top = old_root.path.split(".")[0]
+    found: list[tuple[str, str]] = []
+    for member, is_alias in _walk(old_root):
+        if not is_alias:
+            continue
+        try:
+            path, target = member.path, member.target_path
+        except Exception:  # noqa: BLE001
+            continue
+        if not target or target == path or _is_private_path(path):
+            continue
+        if not target.startswith(top + ".") or (path + ".").startswith(target + "."):
+            continue
+        parent_path, _, name = path.rpartition(".")
+        new_parent = _lookup(new_root, parent_path)
+        if new_parent is None:
+            continue  # the whole module went away; griffe reports that
+        try:
+            if name in new_parent.all_members:
+                continue
+        except Exception:  # noqa: BLE001
+            continue
+        now = target if _lookup(new_root, target) is not None else ""
+        found.append((path, now))
+    return found
+
+
+def _compare_module(old_root: Any, new_root: Any) -> list[dict[str, Any]]:
+    """List every change between two versions of one top-level module as plain dicts."""
+    aliases = _alias_map(old_root)
+    new_index = _name_index(new_root)
+    changes: list[dict[str, Any]] = []
+    seen: set[tuple[str, str, str]] = set()
+
+    for breakage in griffe.find_breaking_changes(old_root, new_root):
+        kind = breakage.kind.name
+        if kind not in SEVERITY:
+            continue
+        try:
+            path = breakage.obj.path
+        except Exception:  # noqa: BLE001
+            continue
+        if _is_private_path(path):
+            continue
+        change: dict[str, Any] = {"kind": kind, "severity": SEVERITY[kind]}
+        if kind.startswith("PARAMETER_"):
+            old_func = _lookup(old_root, path)
+            new_func = _lookup(new_root, path)
+            check = _call_check(kind, breakage.old_value, breakage.new_value, old_func, new_func)
+            target = _call_target(path, old_func if old_func is not None else new_func)
+            if _is_private_path(target):
+                continue
+            change.update(
+                symbol=target,
+                object_kind="function",
+                call_check=check,
+                description=_describe(kind, target, check),
+                public_paths=_public_paths(target, aliases),
+            )
+            key = (kind, target, check["param"])
+        else:
+            change.update(
+                symbol=path,
+                object_kind=_kind_name(breakage.obj),
+                description=_describe(kind, path, None),
+                public_paths=_public_paths(path, aliases),
+            )
+            if kind == "OBJECT_REMOVED":
+                replacement, reason = _hint_for_removed(path, old_root, new_root, new_index)
+                if replacement:
+                    change["replacement"] = replacement
+                    change["hint"] = reason
+            key = (kind, path, "")
+        if key in seen:
+            continue
+        seen.add(key)
+        changes.append(change)
+        if len(changes) >= MAX_CHANGES:
+            return changes
+
+    removed_symbols = {c["symbol"] for c in changes if c["kind"] == "OBJECT_REMOVED"}
+    for path, now in _removed_aliases(old_root, new_root):
+        if path in removed_symbols:
+            continue
+        change = {
+            "kind": "OBJECT_REMOVED",
+            "severity": "high",
+            "symbol": path,
+            "object_kind": "alias",
+            "description": (
+                f"{path} can no longer be imported from there"
+                + (f"; it is still at {now}" if now else "")
+            ),
+            "public_paths": [path],
+        }
+        if now:
+            change["replacement"] = now
+            change["hint"] = "moved"
+        changes.append(change)
+        if len(changes) >= MAX_CHANGES:
+            break
+    return changes
+
+
+def compare(request: dict[str, Any]) -> dict[str, Any]:
+    """Load both versions of each module and collect the changes; see the module docstring for the request."""
+    handler = _CountingHandler()
+    logger = logging.getLogger("griffe")
+    logger.addHandler(handler)
+    logger.setLevel(logging.WARNING)
+    logger.propagate = False
+
+    allow_inspection = bool(request.get("allow_inspection"))
+    dumps_old = request.get("old_dump") or {}
+    dumps_new = request.get("new_dump") or {}
+    changes: list[dict[str, Any]] = []
+    errors: list[str] = []
+    compared: list[str] = []
+    for module in request.get("modules", []):
+        try:
+            old_root = _from_dump(dumps_old[module]) if module in dumps_old else _load(
+                module, request["old_dirs"], allow_inspection
+            )
+        except Exception as exc:  # noqa: BLE001
+            errors.append(f"could not load {module} from the old version: {type(exc).__name__}: {exc}"[:300])
+            continue
+        try:
+            new_root = _from_dump(dumps_new[module]) if module in dumps_new else _load(
+                module, request["new_dirs"], allow_inspection
+            )
+        except Exception:  # noqa: BLE001
+            # The whole top-level module is gone in the new version.
+            changes.append(
+                {
+                    "kind": "OBJECT_REMOVED",
+                    "severity": "high",
+                    "symbol": module,
+                    "object_kind": "module",
+                    "description": f"{module} no longer exists in the new version",
+                    "public_paths": [module],
+                }
+            )
+            compared.append(module)
+            continue
+        try:
+            changes.extend(_compare_module(old_root, new_root))
+            compared.append(module)
+        except Exception as exc:  # noqa: BLE001
+            errors.append(f"comparing {module} failed: {type(exc).__name__}: {exc}"[:300])
+        if len(changes) >= MAX_CHANGES:
+            break
+
+    return {
+        "changes": changes[:MAX_CHANGES],
+        "truncated": len(changes) >= MAX_CHANGES,
+        "compared_modules": compared,
+        "errors": errors,
+        "griffe_warning_count": handler.count,
+        "griffe_warning_samples": handler.samples,
+    }
+
+
+def dump(request: dict[str, Any]) -> dict[str, Any]:
+    """Load modules with inspection allowed and return each one's griffe JSON."""
+    logging.getLogger("griffe").setLevel(logging.ERROR)
+    sys.path[:0] = list(request["dirs"])
+    out: dict[str, str] = {}
+    errors: list[str] = []
+    for module in request.get("modules", []):
+        try:
+            out[module] = _load(module, request["dirs"], True).as_json(full=True)
+        except Exception as exc:  # noqa: BLE001
+            errors.append(f"could not inspect {module}: {type(exc).__name__}: {exc}"[:300])
+    return {"dumps": out, "errors": errors}
+
+
+def main() -> None:
+    request = json.loads(sys.stdin.read())
+    action = request.get("action", "compare")
+    answer = dump(request) if action == "dump" else compare(request)
+    sys.stdout.write(json.dumps(answer))
+
+
+if __name__ == "__main__":
+    main()
