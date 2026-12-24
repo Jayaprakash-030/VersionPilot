@@ -536,3 +536,36 @@ def test_rules_extraction_crash_only_costs_that_package():
     assert "flask" in rules
     scan = next(p for p in result["provenance"] if p["source"] == "deprecated_api_scan")
     assert scan["skipped_files"] == ["/tmp/x/deep.py"]
+
+
+def test_partial_rule_extraction_keeps_rules_and_records_warning():
+    warning = "Some deprecated or removed names may be missing: the AI's answer was cut off."
+    rules = {"requests": {"deprecated_symbols": {"requests.old": {
+        "replacement": "", "severity": "high", "note": ""}}}}
+    with patch("app.agents.evidence_node.ToolRegistry") as MockRegistry, \
+         patch("app.agents.evidence_node.RulesExtractor") as MockExtractor:
+        registry = MockRegistry.return_value
+        registry.run_v1_pipeline.return_value = _PIPELINE_OK
+        registry.list_dependencies.return_value = {
+            "status": "ok",
+            "dependencies": [{"name": "requests", "version": None}],
+        }
+        registry.fetch_dependency_release_notes.return_value = _NOTES_OK
+        registry.analyze_changelog.return_value = _CHANGELOG_OK
+        registry.scan_deprecated_apis.return_value = _SCAN_EMPTY
+        registry.generate_migration_plan.return_value = _MIGRATION_OK
+        extractor = MockExtractor.return_value
+        extractor.build_rules_dict.return_value = rules
+        extractor.last_extraction_status = "partial"
+        extractor.last_extraction_error = ""
+        extractor.last_extraction_warning = warning
+
+        result = evidence_node(_base_state(repo_path="/tmp/example-repo"))
+
+    entry = next(e for e in result["provenance"] if e["source"] == "rules_extraction:requests")
+    assert entry["status"] == "partial"
+    assert entry["warning"] == warning
+    assert "error" not in entry
+    assert "rules_extraction:requests" in result["migration_analysis_failed_steps"]
+    scan_rules = registry.scan_deprecated_apis.call_args
+    assert "requests.old" in str(scan_rules)

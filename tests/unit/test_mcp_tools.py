@@ -495,3 +495,25 @@ def test_get_breaking_changes_says_when_no_notes(monkeypatch):
     assert result["status"] == "ok"
     assert result["source_link"] == "https://pypi.org/project/pkg/#history"
     assert "No release notes" in result["next_step"]
+
+
+def test_check_upgrade_server_mode_reports_partial_rules(sample_project, offline, monkeypatch):
+    from app import prompts
+    from app.tools.rules_extractor import RulesExtractor
+
+    monkeypatch.setenv("VERSIONPILOT_MCP_JUDGE", "server")
+    cut_off = (
+        '[{"symbol": "oldlib.helpers.parse_date", "replacement": "oldlib.dates.parse", '
+        '"severity": "high", "note": "removed in 2.0"}, {"symbol": "oldlib.ot'
+    )
+
+    class CutOffLLM:
+        def call(self, system_prompt, user_prompt, max_tokens=1024):
+            return cut_off
+
+    tools.set_rules_extractor_factory(lambda: RulesExtractor(llm_client=CutOffLLM()))
+    result = tools.check_upgrade(str(sample_project), "oldlib")
+    assert result["rules_status"] == "partial"
+    assert result["rules_status_note"] == prompts.RULES_PARTIAL_NOTE
+    assert result["judged_by"] == "server_llm"
+    assert {b["old_api"] for b in result["breakages"]} == {"oldlib.helpers.parse_date"}

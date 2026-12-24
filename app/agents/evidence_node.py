@@ -193,23 +193,30 @@ def evidence_node(state: VersionPilotState) -> dict:
         # LLM extracts deprecation rules and exposes whether an empty result was verified.
         # An odd LLM reply must not stop the run, so any error here only
         # costs this package its rules.
+        # "partial" means some rules came back but names may be missing
+        # (a cut-off answer, or notes too long to read in full).
         extraction_error = ""
+        extraction_warning = ""
         try:
             pkg_rules = extractor.build_rules_dict(name, notes_text)
             extraction_status = extractor.last_extraction_status
+            extraction_error = getattr(extractor, "last_extraction_error", "")
+            extraction_warning = getattr(extractor, "last_extraction_warning", "")
         except Exception as exc:  # noqa: BLE001
             pkg_rules = {}
             extraction_status = "error"
             extraction_error = str(exc)
-        if extraction_status not in {"ok", "unavailable", "error", "skipped"}:
+        if extraction_status not in {"ok", "partial", "unavailable", "error", "skipped"}:
             extraction_status = "ok"
         extraction_entry = {
             "source": f"rules_extraction:{name}",
             "timestamp": _now_iso(),
             "status": extraction_status,
         }
-        if extraction_error:
+        if isinstance(extraction_error, str) and extraction_error and extraction_status == "error":
             extraction_entry["error"] = extraction_error
+        if isinstance(extraction_warning, str) and extraction_warning and extraction_status == "partial":
+            extraction_entry["warning"] = extraction_warning
         provenance.append(extraction_entry)
         record_migration_check(f"rules_extraction:{name}", extraction_status)
         if pkg_rules:

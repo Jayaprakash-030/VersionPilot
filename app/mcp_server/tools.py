@@ -610,8 +610,8 @@ def _server_breakages(
 
     Returns:
         The kept breakages, the dropped ones as {"file", "line", "why"}
-        dicts, and the extraction status ("ok", "unavailable", "skipped" or
-        "error: ...").
+        dicts, and the extraction status ("ok", "partial" when some API
+        names may be missing, "unavailable", "skipped" or "error: ...").
     """
     if not notes_text.strip():
         return [], [], "skipped"
@@ -800,6 +800,8 @@ def check_upgrade(
             root, package, notes_text, source_link, files
         )
         result["rules_status"] = rules_status
+        if rules_status == "partial":
+            result["rules_status_note"] = prompts.RULES_PARTIAL_NOTE
         if breakages:
             result["breakages"] = breakages[: MAX_LIST_ITEMS * 2]
             result["breakage_count"] = len(breakages)

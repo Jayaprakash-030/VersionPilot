@@ -296,6 +296,50 @@ def _rules_source_notice(state: VersionPilotState) -> str:
     )
 
 
+def _incomplete_rules_extraction(state: VersionPilotState) -> list[dict]:
+    """List the packages whose deprecated-API names may be incomplete, one entry each.
+
+    Reads the rules_extraction provenance records. "partial" means the LLM
+    gave some names but its answer was cut off, or the release notes were
+    too long to read in full; "error" means it gave none. The newest record
+    for a package wins, so a recovery pass replaces the first pass's result.
+
+    Returns:
+        A list of {"package", "status", "reason"} dicts in the order the
+        packages were checked.
+    """
+    latest: dict[str, dict] = {}
+    for entry in state.get("provenance") or []:
+        source = str(entry.get("source") or "")
+        if source.startswith("rules_extraction:"):
+            latest[source.split(":", 1)[1]] = entry
+    incomplete = []
+    for package, entry in latest.items():
+        status = entry.get("status")
+        if status not in ("partial", "error"):
+            continue
+        reason = entry.get("warning") if status == "partial" else entry.get("error")
+        if not isinstance(reason, str) or not reason:
+            reason = (
+                "Some deprecated or removed names may be missing."
+                if status == "partial"
+                else "No deprecated or removed names could be read from the release notes."
+            )
+        incomplete.append({"package": package, "status": status, "reason": reason})
+    return incomplete
+
+
+def _rules_gap_notice(state: VersionPilotState) -> str:
+    """Return a summary sentence naming the packages whose deprecated-API names may be missing, or ""."""
+    packages = [item["package"] for item in _incomplete_rules_extraction(state)]
+    if not packages:
+        return ""
+    return (
+        f" Deprecated or removed API names may be missing for {', '.join(packages)}:"
+        " their release notes could not be read in full, so the code scan may miss uses of them."
+    )
+
+
 def _deduped_key_findings(deprecated_findings: list[dict]) -> list[dict]:
     """Merge repeated deprecated-API hits into one key finding per package and symbol.
 
@@ -447,7 +491,9 @@ def _template_report(state: VersionPilotState, effective_risk: str | None = None
     Used as the whole report when the LLM is missing or fails, and also by
     report_node every time to supply the factual fields. The summary is a
     fixed sentence with the score, risk, vulnerability counts, finding
-    counts, data completeness and any failed steps.
+    counts, data completeness and any failed steps, followed by a notice
+    when no deprecation rules came from the release notes or when names
+    may be missing for some packages.
 
     Args:
         state: The shared run state.
@@ -459,7 +505,8 @@ def _template_report(state: VersionPilotState, effective_risk: str | None = None
         a key data step failed), risk_level, security (counts and whether
         the lookup ran), breakdown, key_findings, migration_recommendations,
         upstream_breaking_change_hints and data_quality (with the failed
-        steps and their reasons).
+        steps and their reasons, and rules_extraction_incomplete listing
+        the packages whose deprecated-API names may be missing).
     """
     published_risk = effective_risk or state.get("risk_level", "unknown")
     migration_plan = state.get("migration_plan") or {}
@@ -479,7 +526,10 @@ def _template_report(state: VersionPilotState, effective_risk: str | None = None
 
     return {
         "mode": "agent",
-        "summary": f"{_facts_sentence(state, published_risk, counts)}{_rules_source_notice(state)}",
+        "summary": (
+            f"{_facts_sentence(state, published_risk, counts)}"
+            f"{_rules_source_notice(state)}{_rules_gap_notice(state)}"
+        ),
         "health_score": _published_health_score(state),
         "risk_level": published_risk,
         "security": _security_section(state),
@@ -495,6 +545,7 @@ def _template_report(state: VersionPilotState, effective_risk: str | None = None
             "migration_analysis_completeness": state.get("migration_analysis_completeness", 0.0),
             "migration_analysis_failed_steps": state.get("migration_analysis_failed_steps") or [],
             "deprecated_api_rules_source": _deprecated_api_rules_source(state),
+            "rules_extraction_incomplete": _incomplete_rules_extraction(state),
         },
     }
 
@@ -530,7 +581,8 @@ def report_node(state: VersionPilotState) -> dict:
     change them. If the critic never passed, the template summary is used,
     so the text cannot contradict the "Unverified" label. The release-note
     text in the prompt is wrapped as untrusted data. If no deprecation
-    rules were extracted, a notice is added to the summary when missing.
+    rules were extracted, or names may be missing for some packages (see
+    _rules_gap_notice), a notice is added to the summary when missing.
     The telemetry is copied into the report.
 
     The agent_trace entry's status is "complete" when every LLM field was
@@ -625,9 +677,9 @@ def report_node(state: VersionPilotState) -> dict:
         "retry_count": state.get("retry_count", 0),
     }
     if "summary" in accepted:
-        notice = _rules_source_notice(state)
-        if notice and notice.strip() not in final_report["summary"]:
-            final_report["summary"] += notice
+        for notice in (_rules_source_notice(state), _rules_gap_notice(state)):
+            if notice and notice.strip() not in final_report["summary"]:
+                final_report["summary"] += notice
 
     final_report["telemetry"] = telemetry
     final_report["prompts_version"] = prompts.PROMPTS_VERSION
