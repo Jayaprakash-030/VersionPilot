@@ -53,7 +53,7 @@ class FakeWeb:
         if isinstance(answer, int):
             error = _http_error(url, answer)
             if self.wrap_errors:
-                raise RetryError("Operation failed after 3 attempts") from error
+                raise RetryError("Operation failed after 3 attempts", 3) from error
             raise error
         return answer
 
