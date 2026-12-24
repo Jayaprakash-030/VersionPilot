@@ -2,5 +2,9 @@
   {
     "symbol": "flask.escape",
     "line": 1
+  },
+  {
+    "symbol": "flask.escape",
+    "line": 3
   }
 ]

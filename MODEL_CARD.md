@@ -136,8 +136,8 @@ The approved baseline is supported by `eval/EVAL_REPORT.md`.
 Key measured properties:
 
 - Scanner precision: `1.0000`
-- Scanner recall: `0.9667`
-- Scanner F1: `0.9831`
+- Scanner recall: `0.9688`
+- Scanner F1: `0.9841`
 - Scanner exact line-location accuracy: `1.0000`
 - Rules extractor symbol F1: `1.0000`
 - Rules extractor valid schema rate: `1.0000`

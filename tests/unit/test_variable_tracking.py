@@ -91,7 +91,7 @@ def test_function_scope_does_not_leak():
 
 def test_argument_checks_count_the_receiver_as_self():
     source = "import pkg\nf = pkg.Frame()\nf.head()\nf.head(3)\nf.head(n=3)\n"
-    assert scan(source) == {(3, "pkg.Frame.head", "confirmed")}
+    assert scan(source) == {(3, "pkg.Frame.head", "possible")}
 
 
 def test_self_is_never_matched():

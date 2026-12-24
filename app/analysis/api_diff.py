@@ -437,13 +437,39 @@ def changes_to_rules(package: str, changes: list[dict[str, Any]], from_version: 
         path
         for change in changes
         if change.get("kind") == "OBJECT_REMOVED"
-        for path in change.get("public_paths") or [change.get("symbol")]
+        for path in _rule_paths(change)
     }
     symbols: dict[str, dict[str, Any]] = {}
     for change in changes:
-        paths = [p for p in (change.get("public_paths") or [change.get("symbol")]) if p]
+        kind = str(change.get("kind", "OBJECT_REMOVED"))
+        if kind == "CLASS_REMOVED_BASE":
+            # Not a rule: flagging every use of a class that lost a parent
+            # class was mostly noise (sqlalchemy.Integer, marshmallow.Schema),
+            # and the rule also hid that class's argument checks. The
+            # comparison instead lists the members the class lost with its
+            # parent as removed methods, and the change itself stays in the
+            # change list as a note for reports.
+            continue
         check = change.get("call_check")
-        for path in paths:
+        if check and check.get("check") == "default_changed" and not default_change_matters(
+            check.get("old_default"), check.get("new_default")
+        ):
+            continue
+        for path in change.get("shim_paths") or []:
+            if path not in symbols:
+                symbols[path] = {
+                    "replacement": str(change.get("replacement") or ""),
+                    "severity": "low",
+                    "note": (
+                        f"{change.get('symbol')} moved; {path} still works, but only through a compatibility or "
+                        f"deprecated module, so it may warn and be removed later (found by comparing the code of "
+                        f"{from_version} and {to_version})"
+                    ),
+                    "source": SOURCE,
+                    "kind": "moved_still_importable",
+                    "method": bool(change.get("in_class")),
+                }
+        for path in _rule_paths(change):
             if check and path in removed:
                 continue
             note = _rule_note(change, from_version, to_version)
@@ -474,6 +500,76 @@ def changes_to_rules(package: str, changes: list[dict[str, Any]], from_version: 
                     "method": bool(change.get("in_class")),
                 }
     return {package: {"deprecated_symbols": symbols}} if symbols else {}
+
+
+def _rule_paths(change: dict[str, Any]) -> list[str]:
+    """The names a change's rule is written for: its public paths, or its own path when it has none.
+
+    A removed object whose every public name still resolves in the new
+    version (or is only served by a compatibility module) has an empty
+    list on purpose and gets no "removed" rule.
+    """
+    paths = change.get("public_paths")
+    if not paths and "shim_paths" not in change and "still_importable_as" not in change:
+        paths = [change.get("symbol")]
+    return [p for p in (paths or []) if p]
+
+
+# Defaults that only mean "not given" or "decided later", not a value: a
+# library swaps one of these in when it deprecates an argument, so code that
+# leaves the argument out behaves as before.
+_PLACEHOLDER_MARKERS = (
+    "no_default", "nodefault", "no_arg", "noarg", "novalue", "no_value", "notset", "not_set",
+    "missing", "sentinel", "deprecated", "unset", "_default",
+)
+_EMPTY_DEFAULTS = frozenset(
+    {"none", "()", "[]", "{}", "''", '""', "dict()", "list()", "tuple()", "frozenset()", "set()",
+     "util.empty_dict", "empty_dict", "util.immutabledict()", "immutabledict()", "util.empty_set"}
+)
+
+
+def default_change_matters(old: Any, new: Any) -> bool:
+    """Say whether a changed default can change what a call that leaves the argument out does.
+
+    A changed default is only flagged on calls that do not pass the
+    argument, and only when this returns True. It returns False when:
+    - the new default is a placeholder rather than a value
+      (lib.no_default, _NoArg.NO_ARG and the like), which is how libraries
+      mark an argument as deprecated without changing what happens when
+      it is left out (pandas' read_csv(verbose=...), Series(fastpath=...));
+    - either side is "..." (a type stub's way of not saying);
+    - both sides are the same value written differently
+      (attributes.PASSIVE_OFF and PassiveFlag.PASSIVE_OFF), or both mean
+      "nothing" (None, an empty tuple, dict or string);
+    - either side is None, which usually means "work it out at run time"
+      (pandas 2's copy=None, to_datetime(utc=None)), so the effective
+      value often stays the same.
+    It returns True for a value changing to another value (False to True,
+    'evaluate' to 'auto') and for a placeholder giving way to a value
+    (numeric_only=lib.no_default to False), which is a deprecation being
+    finished. These findings are reported as "possible" and low severity,
+    since whether the new default matters depends on what the code does next.
+    """
+    old_text = "" if old is None else str(old).strip()
+    new_text = "" if new is None else str(new).strip()
+    if not old_text or not new_text:
+        return True  # not known, so it can't be ruled out
+    if old_text == new_text or "..." in (old_text, new_text) or "Ellipsis" in (old_text, new_text):
+        return False
+    if _is_placeholder(new_text):
+        return False
+    if old_text.rsplit(".", 1)[-1] == new_text.rsplit(".", 1)[-1]:
+        return False
+    if old_text.lower() in _EMPTY_DEFAULTS and new_text.lower() in _EMPTY_DEFAULTS:
+        return False
+    if "None" in (old_text, new_text):
+        return False
+    return True
+
+
+def _is_placeholder(text: str) -> bool:
+    lowered = text.lower()
+    return any(marker in lowered for marker in _PLACEHOLDER_MARKERS)
 
 
 def merge_rules(changelog_rules: dict | None, api_rules: dict | None) -> dict:
@@ -686,7 +782,7 @@ def compare_package_versions(
 # same pair is often asked about again (check_upgrade, then
 # get_breaking_changes). A result is reused only when it was made by the
 # same RESULT_FORMAT and griffe version, and never when inspection is on.
-RESULT_FORMAT = 3
+RESULT_FORMAT = 4
 
 
 def _griffe_version() -> str:

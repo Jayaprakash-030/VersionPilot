@@ -279,6 +279,7 @@ class DeprecatedAPIScanner:
                                 severity=severity,
                                 note="; ".join(p[0] for p in problems),
                                 source=str(metadata.get("source", "changelog")),
+                                certainty=_problems_certainty(problems),
                             )
                         )
                     continue
@@ -344,6 +345,7 @@ class DeprecatedAPIScanner:
                         continue
                     note = "; ".join(p[0] for p in problems)
                     severity = max((p[1] for p in problems), key=lambda s: _SEVERITY_RANK.get(s, 0))
+                    certain = certain and _problems_certainty(problems) == "confirmed"
                 certainty = "confirmed" if certain else "possible"
             else:
                 if not is_distinctive_name(use.name):
@@ -444,8 +446,22 @@ class DeprecatedAPIScanner:
         That includes ``from pkg import mod`` followed by ``mod.old_func()``,
         which gives "pkg.mod.old_func". Attribute chains whose first name was
         not imported (a local variable, say) are skipped.
+
+        A bare name bound by ``from pkg import X`` or ``import pkg.mod as m``
+        is followed to every later use too: ``X(...)``, ``@X``,
+        ``class C(X)``, ``isinstance(v, X)`` and ``X`` passed as a value all
+        give "pkg.X" at their own line. So a removed function is flagged on
+        each line that calls it, not just on the import line. Each line is
+        one finding (the import line and every use line), because each one
+        has to be edited; the scan never reports the same symbol twice on
+        one line. A name that the file also assigns, takes as a parameter
+        or defines itself is not followed, since some of its uses may be
+        the local value rather than the import. ``import numpy as np`` is
+        not followed as a bare name either: ``np`` on its own is the whole
+        package, and its uses are already read as ``np.attr`` chains.
         """
         module_bindings = self._extract_module_bindings(tree)
+        followed = self._followed_bare_names(tree, module_bindings)
 
         for node in ast.walk(tree):
             if isinstance(node, ast.Import):
@@ -453,12 +469,19 @@ class DeprecatedAPIScanner:
                     yield alias.name, node.lineno
 
             if isinstance(node, ast.ImportFrom):
+                # A relative import (``from .pydantic import validator``) is
+                # the project's own module, not the package of that name.
+                if node.level:
+                    continue
                 module = node.module or ""
                 for alias in node.names:
                     if module:
                         yield f"{module}.{alias.name}", node.lineno
                     else:
                         yield alias.name, node.lineno
+
+            if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load) and node.id in followed:
+                yield followed[node.id], node.lineno
 
             if isinstance(node, ast.Attribute):
                 full = self._attribute_to_str(node)
@@ -468,6 +491,30 @@ class DeprecatedAPIScanner:
                         continue
                     normalized = module_bindings[root]
                     yield f"{normalized}{separator}{remainder}", node.lineno
+
+    @staticmethod
+    def _followed_bare_names(tree: ast.AST, bindings: Dict[str, str]) -> Dict[str, str]:
+        """The imported names whose bare uses are reported, mapped to their full names (see _extract_symbol_uses)."""
+        candidates = {name: full for name, full in bindings.items() if "." in full}
+        if not candidates:
+            return {}
+        rebound: set[str] = set()
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Name) and isinstance(node.ctx, (ast.Store, ast.Del)):
+                rebound.add(node.id)
+            elif isinstance(node, ast.arg):
+                rebound.add(node.arg)
+            elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                rebound.add(node.name)
+            elif isinstance(node, ast.ExceptHandler) and node.name:
+                rebound.add(node.name)
+            elif isinstance(node, (ast.Global, ast.Nonlocal)):
+                rebound.update(node.names)
+            elif isinstance(node, (ast.MatchAs, ast.MatchStar)) and node.name:
+                rebound.add(node.name)
+            elif isinstance(node, ast.MatchMapping) and node.rest:
+                rebound.add(node.rest)
+        return {name: full for name, full in candidates.items() if name not in rebound}
 
     def _extract_module_bindings(self, tree: ast.AST) -> Dict[str, str]:
         """Map each name an import creates to the full dotted name it stands for.
@@ -524,8 +571,18 @@ class _Call:
     unpacked: bool  # *args or **kwargs used, so the arguments cannot all be seen
 
 
-def _call_problems(call: _Call, checks: Iterable[Dict[str, Any]]) -> List[tuple[str, str]]:
-    """Say which of a rule's argument changes break this call, as (reason, severity) pairs.
+def _problems_certainty(problems: List[tuple[str, str, str]]) -> str:
+    """"possible" when every problem is a changed default the call relies on, else "confirmed".
+
+    Leaving out an argument whose default changed only matters if the new
+    default changes what the code does next, which the scan can't tell, so
+    those calls are flagged as possible (and low severity), not confirmed.
+    """
+    return "possible" if problems and all(p[2] == "default_changed" for p in problems) else "confirmed"
+
+
+def _call_problems(call: _Call, checks: Iterable[Dict[str, Any]]) -> List[tuple[str, str, str]]:
+    """Say which of a rule's argument changes break this call, as (reason, severity, check kind) triples.
 
     Each check comes from api_diff and names one argument, its old position
     when it could be passed by position, and what changed:
@@ -535,12 +592,14 @@ def _call_problems(call: _Call, checks: Iterable[Dict[str, Any]]) -> List[tuple[
     - positional_only_now: breaks when the call passes it by name.
     - now_required: breaks when the call does not pass it at all.
     - default_changed: the call relies on the old default when it does not
-      pass the argument; flagged as low severity.
+      pass the argument; flagged as low severity and, through
+      _problems_certainty, as "possible". api_diff only writes this check
+      when the change can alter behaviour (see default_change_matters).
     - anything else: flagged on every call.
     A call that uses *args or **kwargs is flagged for any check it might
     hit, with a reason saying it could not be checked fully.
     """
-    problems: List[tuple[str, str]] = []
+    problems: List[tuple[str, str, str]] = []
     for check in checks:
         kind = str(check.get("check", ""))
         param = str(check.get("param", ""))
@@ -551,23 +610,23 @@ def _call_problems(call: _Call, checks: Iterable[Dict[str, Any]]) -> List[tuple[
         passed = by_name or by_position
         if kind == "removed":
             if passed:
-                problems.append((f"passes '{param}', which was removed", severity))
+                problems.append((f"passes '{param}', which was removed", severity, kind))
             elif call.unpacked:
-                problems.append((f"may pass '{param}' (removed) through *args or **kwargs", severity))
+                problems.append((f"may pass '{param}' (removed) through *args or **kwargs", severity, kind))
         elif kind == "moved":
             if by_position:
-                problems.append((f"passes '{param}' by position, and its position changed", severity))
+                problems.append((f"passes '{param}' by position, and its position changed", severity, kind))
         elif kind == "keyword_only_now":
             if by_position:
-                problems.append((f"passes '{param}' by position, but it must now be passed by name", severity))
+                problems.append((f"passes '{param}' by position, but it must now be passed by name", severity, kind))
         elif kind == "positional_only_now":
             if by_name:
-                problems.append((f"passes '{param}' by name, but it can no longer be", severity))
+                problems.append((f"passes '{param}' by name, but it can no longer be", severity, kind))
         elif kind == "now_required":
             new_position = check.get("new_position")
             filled = by_name or (isinstance(new_position, int) and call.positional > new_position)
             if not filled and not call.unpacked:
-                problems.append((f"does not pass '{param}', which is now required", severity))
+                problems.append((f"does not pass '{param}', which is now required", severity, kind))
         elif kind == "default_changed":
             if not passed and not call.unpacked:
                 problems.append(
@@ -575,10 +634,11 @@ def _call_problems(call: _Call, checks: Iterable[Dict[str, Any]]) -> List[tuple[
                         f"relies on the default of '{param}', which changed from "
                         f"{check.get('old_default')} to {check.get('new_default')}",
                         severity,
+                        kind,
                     )
                 )
         else:
-            problems.append((f"the way '{param}' is passed changed", severity))
+            problems.append((f"the way '{param}' is passed changed", severity, kind))
     return problems
 
 
