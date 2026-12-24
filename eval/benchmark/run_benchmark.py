@@ -19,9 +19,14 @@ Modes:
 
 The cloned projects are only read and parsed, never imported or run.
 
+Clones and package downloads are kept in a cache folder
+(~/.cache/versionpilot-bench by default, or VERSIONPILOT_BENCH_CACHE, or
+--cache-dir) and reused on later runs; --clear-cache starts it over.
+
 Usage:
     python3 eval/benchmark/run_benchmark.py --mode no_key
     python3 eval/benchmark/run_benchmark.py --mode no_key --cases numpy-case-id other-id
+    python3 eval/benchmark/run_benchmark.py --mode no_key --clear-cache
 """
 from __future__ import annotations
 
@@ -30,6 +35,7 @@ import datetime as dt
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import time
@@ -64,7 +70,13 @@ from app.mcp_server.project import (  # noqa: E402
 
 DATASET = HERE / "real_upgrades.jsonl"
 RESULTS_DIR = HERE / "results"
-DEFAULT_REPOS_DIR = Path(os.environ.get("VERSIONPILOT_BENCH_REPOS", Path.home() / ".cache" / "versionpilot-bench" / "repos"))
+# Reruns reuse one cache folder: repos/ holds a shallow clone of each case at
+# its before-fix commit, and packages/ the old and new package versions the
+# API comparison downloads (with its saved comparisons). Set
+# VERSIONPILOT_BENCH_CACHE or --cache-dir to move it; --clear-cache empties it.
+DEFAULT_CACHE_DIR = Path(
+    os.environ.get("VERSIONPILOT_BENCH_CACHE", Path.home() / ".cache" / "versionpilot-bench")
+)
 MODES = ("no_key", "llm_rules", "plain_ai")
 KEY_VARS = ("VERSIONPILOT_LLM_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY")
 CERTAINTY_RANK = {"confirmed": 3, "possible": 2, "notes_hint": 1}
@@ -141,22 +153,26 @@ def checkout(case: dict[str, Any], repos_dir: Path) -> Path:
     """Fetch one commit of the case's project (depth 1) and return the folder. Reuses an existing checkout."""
     sha = case["base_commit"]["sha"]
     dest = repos_dir / case["id"]
+    # A cache on a shared or network drive can belong to another user id,
+    # which git refuses as "dubious ownership"; this allows only that clone.
+    git = ["git", "-c", f"safe.directory={dest.resolve()}"]
     if dest.is_dir():
-        head = subprocess.run(["git", "-C", str(dest), "rev-parse", "HEAD"], capture_output=True, text=True)
+        head = subprocess.run([*git, "-C", str(dest), "rev-parse", "HEAD"], capture_output=True, text=True)
         if head.returncode == 0 and head.stdout.strip() == sha:
             return dest
         raise RuntimeError(f"{dest} exists but is not at {sha}; remove it and run again")
     dest.mkdir(parents=True)
     env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
     for cmd in (
-        ["git", "init", "-q"],
-        ["git", "remote", "add", "origin", case["repo_url"]],
-        ["git", "fetch", "-q", "--depth", "1", "origin", sha],
-        ["git", "-c", "advice.detachedHead=false", "checkout", "-q", "FETCH_HEAD"],
+        [*git, "init", "-q"],
+        [*git, "remote", "add", "origin", case["repo_url"]],
+        [*git, "fetch", "-q", "--depth", "1", "origin", sha],
+        [*git, "-c", "advice.detachedHead=false", "checkout", "-q", "FETCH_HEAD"],
     ):
         done = subprocess.run(cmd, cwd=dest, capture_output=True, text=True, timeout=900, env=env)
         if done.returncode != 0:
-            raise RuntimeError(f"{' '.join(cmd[:3])} failed: {done.stderr.strip()[:300]}")
+            shutil.rmtree(dest, ignore_errors=True)  # so the next run starts this clone over
+            raise RuntimeError(f"{' '.join(cmd[3:5])} failed: {done.stderr.strip()[:300]}")
     return dest
 
 
@@ -383,9 +399,21 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--mode", choices=MODES, default="no_key")
     parser.add_argument("--cases", nargs="*", help="only these case ids")
-    parser.add_argument("--repos-dir", type=Path, default=DEFAULT_REPOS_DIR)
+    parser.add_argument("--cache-dir", type=Path, default=DEFAULT_CACHE_DIR,
+                        help="where clones and package downloads are kept between runs")
+    parser.add_argument("--repos-dir", type=Path, help="clones only (default <cache-dir>/repos)")
+    parser.add_argument("--clear-cache", action="store_true", help="delete the cache folder first")
     parser.add_argument("--output", type=Path, help="results file (default results/raw_<mode>.jsonl)")
     args = parser.parse_args(argv)
+
+    cache_dir = args.cache_dir.expanduser()
+    if args.clear_cache and cache_dir.exists():
+        shutil.rmtree(cache_dir)
+        print(f"cleared {cache_dir}")
+    repos_dir = (args.repos_dir or cache_dir / "repos").expanduser()
+    repos_dir.mkdir(parents=True, exist_ok=True)
+    # The API comparison keeps its downloads in $VERSIONPILOT_CACHE_DIR/packages.
+    os.environ["VERSIONPILOT_CACHE_DIR"] = str(cache_dir)
 
     if args.mode == "no_key":
         # Make sure nothing in this run can reach an AI.
@@ -412,7 +440,7 @@ def main(argv: list[str] | None = None) -> int:
     }
     with output.open("w", encoding="utf-8") as fh:
         for case in cases:
-            row = {**run_case(case, args.mode, args.repos_dir), **meta}
+            row = {**run_case(case, args.mode, repos_dir), **meta}
             fh.write(json.dumps(row) + "\n")
             fh.flush()
             counts = {c: sum(f["certainty"] == c for f in row["findings"]) for c in CERTAINTY_RANK}
