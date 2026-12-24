@@ -33,12 +33,12 @@ Result:
 |---|---:|
 | Fixtures | 30 |
 | Passed fixtures | 29 |
-| True positives | 29 |
+| True positives | 31 |
 | False positives | 0 |
 | False negatives | 1 |
 | Precision | 1.0000 |
-| Recall | 0.9667 |
-| F1 | 0.9831 |
+| Recall | 0.9688 |
+| F1 | 0.9841 |
 | Exact line-location accuracy | 1.0000 |
 
 Known failure:
