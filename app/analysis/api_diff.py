@@ -532,32 +532,43 @@ def default_change_matters(old: Any, new: Any) -> bool:
 
     A changed default is only flagged on calls that do not pass the
     argument, and only when this returns True. It returns False when:
-    - either side is a placeholder rather than a value ("...",
-      lib.no_default, _NoArg.NO_ARG and the like), which is how libraries
+    - the new default is a placeholder rather than a value
+      (lib.no_default, _NoArg.NO_ARG and the like), which is how libraries
       mark an argument as deprecated without changing what happens when
-      it is left out (pandas' read_csv(verbose=...) and Series(fastpath=...));
+      it is left out (pandas' read_csv(verbose=...), Series(fastpath=...));
+    - either side is "..." (a type stub's way of not saying);
     - both sides are the same value written differently
-      (attributes.PASSIVE_OFF and PassiveFlag.PASSIVE_OFF);
-    - both sides mean "nothing" (None, an empty tuple, dict or string).
-    Anything else, such as False to True or 'evaluate' to 'auto', counts.
-    These findings are reported as "possible" and low severity, since
-    whether the new default matters depends on what the code does next.
+      (attributes.PASSIVE_OFF and PassiveFlag.PASSIVE_OFF), or both mean
+      "nothing" (None, an empty tuple, dict or string);
+    - either side is None, which usually means "work it out at run time"
+      (pandas 2's copy=None, to_datetime(utc=None)), so the effective
+      value often stays the same.
+    It returns True for a value changing to another value (False to True,
+    'evaluate' to 'auto') and for a placeholder giving way to a value
+    (numeric_only=lib.no_default to False), which is a deprecation being
+    finished. These findings are reported as "possible" and low severity,
+    since whether the new default matters depends on what the code does next.
     """
     old_text = "" if old is None else str(old).strip()
     new_text = "" if new is None else str(new).strip()
     if not old_text or not new_text:
         return True  # not known, so it can't be ruled out
-    if old_text == new_text:
+    if old_text == new_text or "..." in (old_text, new_text) or "Ellipsis" in (old_text, new_text):
         return False
-    for text in (old_text, new_text):
-        lowered = text.lower()
-        if text in ("...", "Ellipsis") or any(marker in lowered for marker in _PLACEHOLDER_MARKERS):
-            return False
+    if _is_placeholder(new_text):
+        return False
     if old_text.rsplit(".", 1)[-1] == new_text.rsplit(".", 1)[-1]:
         return False
     if old_text.lower() in _EMPTY_DEFAULTS and new_text.lower() in _EMPTY_DEFAULTS:
         return False
+    if "None" in (old_text, new_text):
+        return False
     return True
+
+
+def _is_placeholder(text: str) -> bool:
+    lowered = text.lower()
+    return any(marker in lowered for marker in _PLACEHOLDER_MARKERS)
 
 
 def merge_rules(changelog_rules: dict | None, api_rules: dict | None) -> dict:
