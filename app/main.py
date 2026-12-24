@@ -209,11 +209,19 @@ def _print_api_diff(section: dict) -> None:
         reason = f" ({item['reason']})" if item.get("reason") else ""
         print(f"API comparison {item['package']}: {item.get('status')} {detail}{reason}".rstrip())
     findings = section.get("findings", [])
-    print(f"Lines that break (from the API comparison): {len(findings)}")
-    for finding in findings[:20]:
-        print(f"  {finding['file_path']}:{finding['line']} {finding['symbol']}: {finding['note']}")
-    if len(findings) > 20:
-        print(f"  ... and {len(findings) - 20} more in the saved report")
+    confirmed = [f for f in findings if f.get("certainty") != "possible"]
+    possible = [f for f in findings if f.get("certainty") == "possible"]
+    for title, group in (
+        ("Lines that break (from the API comparison)", confirmed),
+        ("Possible breaks to check (method name matches, object type unknown)", possible),
+    ):
+        if not group and group is possible:
+            continue
+        print(f"{title}: {len(group)}")
+        for finding in group[:20]:
+            print(f"  {finding['file_path']}:{finding['line']} {finding['symbol']}: {finding['note']}")
+        if len(group) > 20:
+            print(f"  ... and {len(group) - 20} more in the saved report")
 
 
 def build_cache_key(args: argparse.Namespace) -> str:

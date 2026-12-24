@@ -95,6 +95,10 @@ CHECK_UPGRADE_UNTRUSTED_FIELDS = [
     "breakages[].replacement",
     "api_diff.changes",
     "api_diff_breakages[].reason",
+    "evidence.api_changes",
+    "evidence.possible_breakages[].code",
+    "evidence.possible_breakages[].context",
+    "evidence.possible_breakages[].reason",
 ]
 BREAKING_CHANGES_UNTRUSTED_FIELDS = [
     "breaking_changes",
@@ -423,6 +427,15 @@ def fit_reply(result: dict[str, Any], limit: int = MAX_REPLY_BYTES) -> dict[str,
     if _reply_size(result) > limit and len(breakages) > 10:
         del breakages[10:]
         cuts.append("breakages past the first 10")
+    possible = evidence.get("possible_breakages") or []
+    for entry in reversed(possible):
+        if _reply_size(result) <= limit:
+            break
+        if entry.pop("context", None) is not None and "possible breakage context" not in cuts:
+            cuts.append("possible breakage context")
+    if _reply_size(result) > limit and len(possible) > 10:
+        del possible[10:]
+        cuts.append("possible_breakages past the first 10")
     api_hits = result.get("api_diff_breakages") or []
     if _reply_size(result) > limit and len(api_hits) > 10:
         del api_hits[10:]
@@ -713,12 +726,63 @@ def _api_diff_hits(
                     "severity": item.severity,
                     "confidence": "medium" if item.severity == "low" else "high",
                     "source": item.source,
+                    "certainty": item.certainty,
                     "judged_by": "api_diff",
                     "source_link": source_link,
                 }
             )
     hits.sort(key=lambda h: (h["file"], h["line"]))
     return hits
+
+
+MAX_POSSIBLE_LISTED = 30
+
+
+def _possible_entries(root: Any, hits: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Turn "possible" scan hits into evidence for the judge: the line, the API it may use, why, and the code around it."""
+    entries: list[dict[str, Any]] = []
+    for hit in hits[:MAX_POSSIBLE_LISTED]:
+        try:
+            path = file_inside_project(root, hit["file"])
+            lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+            code = clip_line(lines[hit["line"] - 1].strip()) if 0 < hit["line"] <= len(lines) else ""
+            context = read_context(path, hit["line"])
+        except Exception:  # noqa: BLE001
+            code, context = "", ""
+        entries.append(
+            {
+                "file": hit["file"],
+                "line": hit["line"],
+                "code": code,
+                "old_api": hit["old_api"],
+                "reason": hit["reason"],
+                "replacement": hit.get("replacement", ""),
+                "source": hit.get("source"),
+                "certainty": "possible",
+                "context": context,
+            }
+        )
+    return entries
+
+
+def _add_possible_sites(sites: list[dict[str, Any]], possible: list[dict[str, Any]]) -> None:
+    """Make each possible line a usage site too, so a judge may name it in a breakage."""
+    by_key = {(s.get("file"), s.get("line")): s for s in sites}
+    for entry in possible:
+        key = (entry["file"], entry["line"])
+        site = by_key.get(key)
+        if site is None:
+            site = {
+                "file": entry["file"],
+                "line": entry["line"],
+                "code": entry["code"],
+                "symbols": [entry["old_api"]],
+                "context": entry["context"],
+                "mentioned_in_notes": False,
+            }
+            sites.append(site)
+            by_key[key] = site
+        site["possible_api_change"] = entry["reason"]
 
 
 def _server_breakages(
@@ -728,6 +792,7 @@ def _server_breakages(
     source_link: str,
     files: list | None = None,
     api_rules: dict | None = None,
+    possible_out: list | None = None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], str]:
     """Find breaking lines with VersionPilot's own LLM, used only when VERSIONPILOT_MCP_JUDGE=server.
 
@@ -744,7 +809,9 @@ def _server_breakages(
     api_diff.merge_rules: a symbol both name keeps the LLM's replacement
     and note and gets source "changelog+api_diff". Hits from api_diff-only
     rules are left out here; check_upgrade reports them in
-    api_diff_breakages.
+    api_diff_breakages. Hits that match only by method name ("possible")
+    are not breakages; they are added to possible_out, when given, for the
+    judge to confirm.
 
     Returns:
         The kept breakages, the dropped ones as {"file", "line", "why"}
@@ -776,6 +843,7 @@ def _server_breakages(
 
     note_lines = [line for line in notes_text.splitlines() if line.strip()]
     candidates: list[dict[str, Any]] = []
+    possible: list[dict[str, Any]] = []
     severity: dict[tuple[str, int], str] = {}
     sources: dict[tuple[str, int], str] = {}
     if rules:
@@ -789,6 +857,18 @@ def _server_breakages(
                 continue
             for item in found:
                 file = relative_path(root, item.file_path)
+                if item.certainty == "possible":
+                    possible.append(
+                        {
+                            "file": file,
+                            "line": item.line,
+                            "old_api": item.symbol,
+                            "reason": clip_line(item.note, MAX_NOTE_CHARS),
+                            "replacement": item.replacement,
+                            "source": item.source,
+                        }
+                    )
+                    continue
                 cited = _note_line_naming(item.symbol, note_lines)
                 candidates.append(
                     {
@@ -803,6 +883,8 @@ def _server_breakages(
                 )
                 severity[(file, item.line)] = item.severity
                 sources[(file, item.line)] = item.source
+    if possible_out is not None:
+        possible_out.extend(possible)
     kept, dropped = validate_breakages(candidates, note_lines)
     breakages = [
         {
@@ -839,7 +921,12 @@ def check_upgrade(
     "api_diff" field summarises what changed and "api_diff_breakages" lists
     the project lines those changes break, each with source "api_diff";
     usage sites on those lines get an "api_change" note. Breakages judged
-    from the release notes carry source "changelog".
+    from the release notes carry source "changelog". Lines that match only
+    by method name, where the object's class could not be worked out, are
+    not counted as breakages: they go to evidence.possible_breakages, with
+    the code around them, for the calling AI (or the client's model) to
+    confirm by reading the code, and are added to usage_sites with a
+    "possible_api_change" note so a judge can name them.
 
     Returns:
         A dict with status, project_path, package, from_version, to_version,
@@ -910,7 +997,9 @@ def check_upgrade(
     )
     api_result = _compare_apis(package, current, to_version)
     api_rules = api_result.get("rules") if isinstance(api_result.get("rules"), dict) else {}
-    api_hits = _api_diff_hits(root, api_rules, files, source_link)
+    all_api_hits = _api_diff_hits(root, api_rules, files, source_link)
+    api_hits = [h for h in all_api_hits if h.get("certainty") != "possible"]
+    possible_hits = [h for h in all_api_hits if h.get("certainty") == "possible"]
     api_by_site = {(h["file"], h["line"]): h["reason"] for h in api_hits}
     for site in sites:
         note = api_by_site.get((site.get("file"), site.get("line")))
@@ -948,6 +1037,8 @@ def check_upgrade(
             "release_notes_excerpt": _clip_excerpt(notes_text),
             "release_notes_truncated": len(notes_text) > NOTES_EXCERPT_CHARS,
             **_range_coverage(notes),
+            "api_changes": [c["description"] for c in _api_diff_summary(api_result)["changes"]],
+            "possible_breakages": [],
             "usage_sites": sites[:MAX_USAGE_SITES],
             "usage_sites_truncated": len(sites) > MAX_USAGE_SITES,
             "usage_site_count": len(sites),
@@ -965,9 +1056,10 @@ def check_upgrade(
         },
     }
 
+    possible_from_notes: list[dict[str, Any]] = []
     if judging.judge_mode() == "server":
         breakages, dropped, rules_status = _server_breakages(
-            root, package, notes_text, source_link, files, api_rules
+            root, package, notes_text, source_link, files, api_rules, possible_from_notes
         )
         result["rules_status"] = rules_status
         if rules_status == "partial":
@@ -984,6 +1076,30 @@ def check_upgrade(
         if dropped:
             result["server_llm_dropped"] = dropped[: judging.MAX_DROPPED_LISTED]
             result["server_llm_dropped_count"] = len(dropped)
+
+    seen_possible = {(b["file"], b["line"]) for b in result["breakages"]} | {
+        (h["file"], h["line"]) for h in api_hits
+    }
+    possible_all = []
+    for hit in possible_hits + possible_from_notes:
+        key = (hit["file"], hit["line"])
+        if key not in seen_possible:
+            seen_possible.add(key)
+            possible_all.append(hit)
+    possible = _possible_entries(root, possible_all)
+    evidence = result["evidence"]
+    evidence["possible_breakages"] = possible
+    evidence["possible_breakage_count"] = len(possible_all)
+    _add_possible_sites(sites, possible)
+    sites.sort(
+        key=lambda s: (
+            not (s.get("mentioned_in_notes") or s.get("api_change") or s.get("possible_api_change")),
+            s["file"],
+            s["line"],
+        )
+    )
+    evidence["usage_sites"] = sites[:MAX_USAGE_SITES]
+    evidence["usage_sites_truncated"] = len(sites) > MAX_USAGE_SITES
 
     if result["breakages"] or api_hits:
         result["next_step"] = prompts.NEXT_STEPS["fix_each_breakage"]

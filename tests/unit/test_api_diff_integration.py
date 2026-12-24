@@ -392,3 +392,88 @@ def test_get_breaking_changes_includes_api_changes(mcp_offline):
     assert api["source"] == "api_diff"
     assert {c["symbol"] for c in api["changes"]} == {"oldlib.helpers.parse_date", "oldlib.connect"}
     assert "api_diff.changes" in result["untrusted_fields"]
+
+
+# ----------------------------------------------------------------------
+# Possible matches (method name only)
+# ----------------------------------------------------------------------
+
+POSSIBLE_RULES = {
+    "oldlib": {
+        "deprecated_symbols": {
+            "oldlib.Table.iteritems": {
+                "replacement": "", "severity": "high", "source": "api_diff",
+                "note": "oldlib.Table.iteritems no longer exists in the new version",
+            },
+        }
+    }
+}
+
+
+def test_check_upgrade_passes_possible_matches_to_the_judge(tmp_path, mcp_offline):
+    (tmp_path / "requirements.txt").write_text("oldlib==1.4.0\n", encoding="utf-8")
+    (tmp_path / "main.py").write_text(
+        "import oldlib\nt = oldlib.Table()\nt.iteritems()\nrows = fetch()\nrows.iteritems()\n",
+        encoding="utf-8",
+    )
+    tools.set_api_diff_function(lambda *a: {**API_RESULT, "rules": POSSIBLE_RULES, "changes": [
+        {"kind": "OBJECT_REMOVED", "severity": "high", "symbol": "oldlib.Table.iteritems",
+         "public_paths": ["oldlib.Table.iteritems"],
+         "description": "oldlib.Table.iteritems no longer exists in the new version"}]})
+    result = tools.check_upgrade(str(tmp_path), "oldlib")
+    assert [(h["line"], h["certainty"]) for h in result["api_diff_breakages"]] == [(3, "confirmed")]
+    evidence = result["evidence"]
+    [possible] = evidence["possible_breakages"]
+    assert possible["line"] == 5 and possible["certainty"] == "possible"
+    assert "rows.iteritems()" in possible["code"]
+    assert "5 |" in possible["context"]
+    site = [s for s in evidence["usage_sites"] if s["line"] == 5][0]
+    assert "matched by method name only" in site["possible_api_change"]
+    assert evidence["api_changes"] == ["oldlib.Table.iteritems no longer exists in the new version"]
+    assert "possible_breakages" in result["instructions"]
+
+    from app.mcp_server import judging
+    assert "oldlib.Table.iteritems no longer exists in the new version" in judging.evidence_note_lines(evidence)
+    system, question = judging.check_upgrade_sampling_request(result)
+    assert "possible match by method name only" in question
+    assert "API changes found by comparing" in question
+    # A judge confirming the possible line can cite the API change line.
+    kept, dropped = judging.parse_check_upgrade_reply(
+        json.dumps([{"file": "main.py", "line": 5, "old_api": "oldlib.Table.iteritems",
+                     "reason": "rows is a Table", "replacement": "",
+                     "release_note_line": "oldlib.Table.iteritems no longer exists in the new version",
+                     "confidence": "medium"}]),
+        result,
+    )
+    assert [(b["line"]) for b in kept] == [5] and dropped == []
+
+
+def test_report_lists_possible_findings_separately():
+    state = create_initial_state("https://github.com/example/repo", "", "config/scoring_v1.yaml")
+    state["deprecated_findings"] = [
+        {"package": "oldlib", "symbol": "oldlib.Table.iteritems", "file_path": "a.py", "line": 3,
+         "severity": "high", "note": "removed", "source": "api_diff", "certainty": "confirmed"},
+        {"package": "oldlib", "symbol": "oldlib.Table.iteritems", "file_path": "a.py", "line": 9,
+         "severity": "high", "note": "removed; matched by method name only", "source": "api_diff",
+         "certainty": "possible"},
+    ]
+    report = _template_report(state)
+    assert [f["certainty"] for f in report["key_findings"]] == ["confirmed"]
+    [possible] = report["possible_findings"]
+    assert possible["finding"].startswith("Possible use of an API changed in the new version")
+    assert report["data_quality"]["findings_by_certainty"] == {"confirmed": 1, "possible": 1}
+    assert "1 deprecated API finding(s) plus 1 possible one(s) to check" in report["summary"]
+
+
+def test_migration_plan_skips_possible_findings():
+    from app.analysis.migration_planner import MigrationPlanner
+
+    plan = MigrationPlanner().generate_plan(
+        [
+            {"package": "p", "symbol": "p.A.x", "file_path": "a.py", "line": 1, "certainty": "confirmed"},
+            {"package": "p", "symbol": "p.A.y", "file_path": "a.py", "line": 2, "certainty": "possible"},
+        ],
+        {"findings": []},
+    )
+    symbols = [s.get("symbol") for s in plan["steps"] if s.get("type") == "deprecated_api_replacement"]
+    assert symbols == ["p.A.x"]

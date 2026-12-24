@@ -134,7 +134,8 @@ def compare_outdated_apis(root: Path, dependency_rows: list[dict[str, Any]]) -> 
     Returns:
         {"packages": [{package, from_version, to_version, status, reason,
         change_count}], "findings": [scanner findings as dicts, each with
-        source "api_diff"], "finding_count", "skipped_files"}.
+        source "api_diff" and certainty "confirmed" or "possible"],
+        "finding_count", "possible_count", "skipped_files"}.
     """
     packages: list[dict[str, Any]] = []
     rules: dict[str, Any] = {}
@@ -170,7 +171,8 @@ def compare_outdated_apis(root: Path, dependency_rows: list[dict[str, Any]]) -> 
     return {
         "packages": packages,
         "findings": findings,
-        "finding_count": len(findings),
+        "finding_count": sum(1 for f in findings if f.get("certainty") != "possible"),
+        "possible_count": sum(1 for f in findings if f.get("certainty") == "possible"),
         "skipped_files": skipped_files,
     }
 

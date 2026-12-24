@@ -415,6 +415,7 @@ def _deduped_key_findings(deprecated_findings: list[dict]) -> list[dict]:
                 "symbol": symbol,
                 "severity": finding.get("severity", "medium"),
                 "source": str(finding.get("source") or "changelog"),
+                "certainty": str(finding.get("certainty") or "confirmed"),
                 "note": str(finding.get("note") or ""),
                 "count": 0,
                 "sample": f"{file_path}:{line}",
@@ -426,11 +427,12 @@ def _deduped_key_findings(deprecated_findings: list[dict]) -> list[dict]:
     for key in order:
         group = groups[key]
         count = group["count"]
-        label = (
-            "API changed in the new version"
-            if group["source"] == "api_diff"
-            else "Deprecated API usage"
-        )
+        if group["source"] == "api_diff":
+            label = "API changed in the new version"
+            if group["certainty"] == "possible":
+                label = "Possible use of an API changed in the new version"
+        else:
+            label = "Possible deprecated API usage" if group["certainty"] == "possible" else "Deprecated API usage"
         if count == 1:
             finding_text = f"{label}: {group['symbol']} at {group['sample']}"
         else:
@@ -438,7 +440,7 @@ def _deduped_key_findings(deprecated_findings: list[dict]) -> list[dict]:
                 f"{label}: {group['symbol']} "
                 f"({count} occurrences; e.g. {group['sample']})"
             )
-        if group["source"] == "api_diff" and group["note"]:
+        if (group["source"] == "api_diff" or group["certainty"] == "possible") and group["note"]:
             finding_text += f" ({group['note']})"
         findings.append(
             {
@@ -449,6 +451,7 @@ def _deduped_key_findings(deprecated_findings: list[dict]) -> list[dict]:
                 ),
                 "severity": group["severity"],
                 "source": group["source"],
+                "certainty": group["certainty"],
             }
         )
     return findings
@@ -534,9 +537,12 @@ def _facts_sentence(state: VersionPilotState, published_risk: str, counts: dict)
         vuln_text = "Vulnerabilities: not checked (lookup failed)."
     failed_steps = state.get("failed_steps") or []
     failed_text = f" Failed steps: {', '.join(failed_steps)}." if failed_steps else ""
+    possible_text = (
+        f" plus {counts['possible']} possible one(s) to check" if counts.get("possible") else ""
+    )
     return (
         f"Health score: {score_text} ({published_risk} risk). {vuln_text} "
-        f"{counts['findings']} deprecated API finding(s), "
+        f"{counts['findings']} deprecated API finding(s){possible_text}, "
         f"{counts['recommendations']} verified migration recommendation(s), "
         f"{counts['hints']} upstream review hint(s). "
         f"Data completeness: {state.get('data_completeness', 0.0):.0%}."
@@ -570,15 +576,19 @@ def _template_report(state: VersionPilotState, effective_risk: str | None = None
     published_risk = effective_risk or state.get("risk_level", "unknown")
     migration_plan = state.get("migration_plan") or {}
     steps = migration_plan.get("steps", [])
-    deprecated_findings = state.get("deprecated_findings") or []
+    all_findings = state.get("deprecated_findings") or []
+    deprecated_findings = [f for f in all_findings if f.get("certainty") != "possible"]
+    possible = [f for f in all_findings if f.get("certainty") == "possible"]
     failed_steps = state.get("failed_steps") or []
 
     key_findings = _deduped_key_findings(deprecated_findings)
+    possible_findings = _deduped_key_findings(possible)
     migration_recommendations, upstream_breaking_change_hints = _split_migration_outputs(
         steps
     )
     counts = {
         "findings": len(deprecated_findings),
+        "possible": len(possible),
         "recommendations": len(migration_recommendations),
         "hints": len(upstream_breaking_change_hints),
     }
@@ -594,6 +604,7 @@ def _template_report(state: VersionPilotState, effective_risk: str | None = None
         "security": _security_section(state),
         "breakdown": dict(state.get("breakdown") or {}),
         "key_findings": key_findings,
+        "possible_findings": possible_findings,
         "migration_recommendations": migration_recommendations,
         "upstream_breaking_change_hints": upstream_breaking_change_hints,
         "data_quality": {
@@ -606,15 +617,18 @@ def _template_report(state: VersionPilotState, effective_risk: str | None = None
             "deprecated_api_rules_source": _deprecated_api_rules_source(state),
             "rules_extraction_incomplete": _incomplete_rules_extraction(state),
             "api_diff": _api_diff_status(state),
-            "findings_by_source": _findings_by_source(deprecated_findings),
+            "findings_by_source": _findings_by_source(all_findings),
+            "findings_by_certainty": {"confirmed": len(deprecated_findings), "possible": len(possible)},
         },
     }
 
 
 def _template_counts(deterministic: dict, state: VersionPilotState) -> dict:
     """Return the finding and step counts the facts sentence needs, taken from the template report."""
+    findings = state.get("deprecated_findings") or []
     return {
-        "findings": len(state.get("deprecated_findings") or []),
+        "findings": sum(1 for f in findings if f.get("certainty") != "possible"),
+        "possible": sum(1 for f in findings if f.get("certainty") == "possible"),
         "recommendations": len(deterministic["migration_recommendations"]),
         "hints": len(deterministic["upstream_breaking_change_hints"]),
     }
@@ -732,6 +746,7 @@ def report_node(state: VersionPilotState) -> dict:
     final_report["security"] = deterministic["security"]
     final_report["breakdown"] = deterministic["breakdown"]
     final_report["data_quality"] = deterministic["data_quality"]
+    final_report["possible_findings"] = deterministic["possible_findings"]
     final_report["critic"] = {
         "passed": critic_passed,
         "feedback": state.get("critic_feedback", ""),
