@@ -49,22 +49,53 @@ from app.breakage_schema import BREAKAGE_JSON_SCHEMA, validate_breakages
 
 from . import judging
 from .project import (
+    MAX_FILE_BYTES,
     NoDependencyFilesError,
     ProjectPathError,
+    WalkStats,
+    clip_line,
     file_inside_project,
     find_import_sites,
     find_usage_sites,
-    iter_python_files,
+    list_python_files,
     load_dependencies,
     package_matcher,
     read_context,
     relative_path,
+    require_dependency_file,
     resolve_project_path,
 )
 
 MAX_DEPENDENCIES = 100
 MAX_LIST_ITEMS = 25
 NOTES_EXCERPT_CHARS = 3000
+# Version lists keep the first and last MAX_VERSIONS_EACH_END releases.
+MAX_VERSIONS_EACH_END = 20
+# Upper bound for one tool reply, in bytes of JSON.
+MAX_REPLY_BYTES = 100_000
+MAX_NOTE_CHARS = 1000
+
+# check_upgrade and get_breaking_changes fields that quote release notes or
+# project code, named in the reply so the calling agent treats them as data.
+CHECK_UPGRADE_UNTRUSTED_FIELDS = [
+    "evidence.breaking_changes",
+    "evidence.deprecations",
+    "evidence.names_in_notes",
+    "evidence.release_notes_excerpt",
+    "evidence.usage_sites[].code",
+    "evidence.usage_sites[].context",
+    "evidence.usage_sites[].note_lines",
+    "breakages[].reason",
+    "breakages[].release_note_line",
+    "breakages[].replacement",
+]
+BREAKING_CHANGES_UNTRUSTED_FIELDS = [
+    "breaking_changes",
+    "deprecations",
+    "names_in_notes",
+    "notes_excerpt",
+]
+SUGGEST_FIX_UNTRUSTED_FIELDS = ["before", "context", "note", "replacement"]
 
 # Rules extractor factory: returns an object with
 # build_rules_dict(package, notes_text) and last_extraction_status.
@@ -245,19 +276,92 @@ def _fetch_notes(
     return fetch_release_notes_for_range(package, from_version, to_version)
 
 
+def _shorten_versions(versions: list[Any]) -> tuple[list[str], int]:
+    """Keep the first and last MAX_VERSIONS_EACH_END versions of a long list, and return its full length."""
+    items = [clip_line(v, 40) for v in versions]
+    keep = MAX_VERSIONS_EACH_END
+    if len(items) > 2 * keep:
+        items = items[:keep] + items[-keep:]
+    return items, len(versions)
+
+
 def _range_coverage(notes: dict[str, Any]) -> dict[str, Any]:
     """Say which versions in the upgrade range had notes, so the reader knows what the evidence covers.
+
+    A list longer than 2 * MAX_VERSIONS_EACH_END keeps only its first and
+    last releases; "<key>_count" then gives the full number, so one call on a
+    package with thousands of releases stays small.
 
     Returns:
         versions_in_range (the releases the upgrade crosses),
         versions_without_notes (releases no source had notes for) and
-        versions_truncated (releases left out to keep the notes short).
+        versions_truncated (releases left out to keep the notes short),
+        plus a count for each list that was shortened.
     """
-    return {
-        "versions_in_range": list(notes.get("versions_in_range") or []),
-        "versions_without_notes": list(notes.get("versions_without_notes") or []),
-        "versions_truncated": list(notes.get("versions_truncated") or []),
-    }
+    coverage: dict[str, Any] = {}
+    for key in ("versions_in_range", "versions_without_notes", "versions_truncated"):
+        items, total = _shorten_versions(list(notes.get(key) or []))
+        coverage[key] = items
+        if total > len(items):
+            coverage[f"{key}_count"] = total
+            coverage.setdefault("version_lists_shortened", True)
+    return coverage
+
+
+def _clip_lines(lines: list[Any]) -> list[str]:
+    """Cut each release-note line to MAX_LINE_CHARS (see project.clip_line)."""
+    return [clip_line(line) for line in lines]
+
+
+def _clip_excerpt(text: str) -> str:
+    """Return the first NOTES_EXCERPT_CHARS of the notes with each line cut to MAX_LINE_CHARS."""
+    return "\n".join(clip_line(line) for line in text[:NOTES_EXCERPT_CHARS].splitlines())
+
+
+def _reply_size(result: dict[str, Any]) -> int:
+    """Size of a tool reply in bytes of JSON."""
+    return len(json.dumps(result, default=str).encode("utf-8"))
+
+
+def fit_reply(result: dict[str, Any], limit: int = MAX_REPLY_BYTES) -> dict[str, Any]:
+    """Shrink a check_upgrade reply until it is at most ``limit`` bytes of JSON.
+
+    Takes away, in order and only as far as needed: the code context of the
+    usage sites (from the last site back), usage sites themselves (keeping
+    the flagged ones, which are sorted first), breakages past the first ten,
+    and the release-notes excerpt. Each step is recorded in
+    "reply_truncated" so the caller knows the answer is partial. Changes the
+    dict in place and also returns it.
+    """
+    if _reply_size(result) <= limit:
+        return result
+    cuts: list[str] = []
+    evidence = result.get("evidence") or {}
+    sites = evidence.get("usage_sites") or []
+    for site in reversed(sites):
+        if _reply_size(result) <= limit:
+            break
+        if site.pop("context", None) is not None:
+            if "usage site context" not in cuts:
+                cuts.append("usage site context")
+    while sites and _reply_size(result) > limit and len(sites) > 1:
+        sites.pop()
+        evidence["usage_sites_truncated"] = True
+        if "usage sites" not in cuts:
+            cuts.append("usage sites")
+    breakages = result.get("breakages") or []
+    if _reply_size(result) > limit and len(breakages) > 10:
+        del breakages[10:]
+        cuts.append("breakages past the first 10")
+    if _reply_size(result) > limit and evidence.get("release_notes_excerpt"):
+        evidence["release_notes_excerpt"] = ""
+        evidence["release_notes_truncated"] = True
+        cuts.append("release notes excerpt")
+    if cuts:
+        result["reply_truncated"] = (
+            f"Reply cut to stay under {limit // 1000} KB; removed: {', '.join(cuts)}."
+        )
+    return result
 
 
 def _changelog_findings(package: str, notes: dict[str, Any]) -> dict[str, Any]:
@@ -267,7 +371,7 @@ def _changelog_findings(package: str, notes: dict[str, Any]) -> dict[str, Any]:
 
     Returns:
         {"breaking_changes": [...], "deprecations": [...]}, each a list of
-        text lines from the notes.
+        text lines from the notes, each cut to MAX_LINE_CHARS.
     """
     analysis = ChangelogAnalyzer().analyze_release_notes(
         package_name=package,
@@ -277,7 +381,7 @@ def _changelog_findings(package: str, notes: dict[str, Any]) -> dict[str, Any]:
     )
     breaking = [f["text"] for f in analysis["findings"] if f["category"] == "breaking_change"]
     deprecations = [f["text"] for f in analysis["findings"] if f["category"] == "deprecation"]
-    return {"breaking_changes": breaking, "deprecations": deprecations}
+    return {"breaking_changes": _clip_lines(breaking), "deprecations": _clip_lines(deprecations)}
 
 
 # ----------------------------------------------------------------------
@@ -353,22 +457,26 @@ def scan_project(project_path: str, include_minor: bool = False) -> dict[str, An
 
     candidates: list[dict[str, Any]] = []
     lookup_failed: list[str] = []
+    walk = WalkStats()
+    files: list | None = None
     for row in rows:
         if row["status"] == "lookup_failed":
             lookup_failed.append(row["name"])
         if row["status"] != "ok" or row["gap_level"] not in wanted:
             continue
-        sites = find_import_sites(root, row["name"])
-        files = sorted({s["file"] for s in sites})
+        if files is None:
+            files = list_python_files(root, walk)
+        sites = find_import_sites(root, row["name"], files=files, stats=walk)
+        importing = sorted({s["file"] for s in sites})
         candidates.append(
             {
                 "package": row["name"],
                 "declared": row["current_version"],
                 "latest": row["latest_version"],
                 "gap": row["gap_level"],
-                "files_importing": len(files),
+                "files_importing": len(importing),
                 "import_sites": len(sites),
-                "sample_files": files[:5],
+                "sample_files": importing[:5],
             }
         )
 
@@ -383,8 +491,11 @@ def scan_project(project_path: str, include_minor: bool = False) -> dict[str, An
         "total_waiting": len(candidates),
         "next_step": "Call check_upgrade for a package to see which lines would break.",
     }
+    warnings = walk.warnings()
     if lookup_failed:
-        result["warnings"] = [f"PyPI lookup failed for: {', '.join(lookup_failed[:10])}"]
+        warnings.insert(0, f"PyPI lookup failed for: {', '.join(lookup_failed[:10])}")
+    if warnings:
+        result["warnings"] = warnings
     return result
 
 
@@ -444,10 +555,12 @@ def get_breaking_changes(
         **_range_coverage(notes),
         "breaking_changes": findings["breaking_changes"][:MAX_LIST_ITEMS],
         "deprecations": findings["deprecations"][:MAX_LIST_ITEMS],
-        "names_in_notes": {kind: sorted(names) for kind, names in named.items()},
+        "names_in_notes": {kind: sorted(names)[:MAX_LIST_ITEMS] for kind, names in named.items()},
         "confidence": "regex_heuristic",
-        "notes_excerpt": text[:NOTES_EXCERPT_CHARS],
+        "notes_excerpt": _clip_excerpt(text),
         "notes_truncated": len(text) > NOTES_EXCERPT_CHARS,
+        "untrusted_fields": BREAKING_CHANGES_UNTRUSTED_FIELDS,
+        "untrusted_data_notice": prompts.UNTRUSTED_EVIDENCE_NOTICE,
     }
     if not text.strip():
         result["next_step"] = (
@@ -482,7 +595,7 @@ def _note_line_naming(symbol: str, note_lines: list[str]) -> tuple[str, bool] | 
 
 
 def _server_breakages(
-    root: Any, package: str, notes_text: str, source_link: str
+    root: Any, package: str, notes_text: str, source_link: str, files: list | None = None
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], str]:
     """Find breaking lines with VersionPilot's own LLM, used only when VERSIONPILOT_MCP_JUDGE=server.
 
@@ -516,8 +629,10 @@ def _server_breakages(
     severity: dict[tuple[str, int], str] = {}
     if rules:
         scanner = DeprecatedAPIScanner(rules=rules)
-        for file_path in iter_python_files(root):
+        for file_path in files if files is not None else list_python_files(root):
             try:
+                if file_path.stat().st_size > MAX_FILE_BYTES:
+                    continue
                 found = scanner.scan_python_file(str(file_path))
             except Exception:  # noqa: BLE001
                 continue
@@ -629,10 +744,14 @@ def check_upgrade(
         findings["breaking_changes"], findings["deprecations"], belongs
     )
 
-    sites = judging.flag_usage_sites(find_usage_sites(root, package), named)
+    walk = WalkStats()
+    files = list_python_files(root, walk)
+    sites = judging.flag_usage_sites(
+        find_usage_sites(root, package, files=files, stats=walk), named
+    )
     sites.sort(key=lambda s: (not s["mentioned_in_notes"], s["file"], s["line"]))
     flagged = sum(1 for s in sites if s["mentioned_in_notes"])
-    import_count = len(find_import_sites(root, package))
+    import_count = len(find_import_sites(root, package, files=files))
 
     gap = judging.version_gap(current, to_version)
     risk, reason = judging.upgrade_risk(
@@ -646,13 +765,17 @@ def check_upgrade(
         "instructions": prompts.CHECK_UPGRADE_INSTRUCTIONS,
         "answer_schema": BREAKAGE_JSON_SCHEMA,
         "prompts_version": prompts.PROMPTS_VERSION,
+        "untrusted_fields": CHECK_UPGRADE_UNTRUSTED_FIELDS,
+        "untrusted_data_notice": prompts.UNTRUSTED_EVIDENCE_NOTICE,
         "breakages": [],
         "breakage_count": 0,
         "evidence": {
             "breaking_changes": findings["breaking_changes"][:MAX_LIST_ITEMS],
             "deprecations": findings["deprecations"][:MAX_LIST_ITEMS],
-            "names_in_notes": {kind: sorted(names) for kind, names in named.items()},
-            "release_notes_excerpt": notes_text[:NOTES_EXCERPT_CHARS],
+            "names_in_notes": {
+                kind: sorted(names)[: MAX_LIST_ITEMS * 2] for kind, names in named.items()
+            },
+            "release_notes_excerpt": _clip_excerpt(notes_text),
             "release_notes_truncated": len(notes_text) > NOTES_EXCERPT_CHARS,
             **_range_coverage(notes),
             "usage_sites": sites[:MAX_USAGE_SITES],
@@ -674,7 +797,7 @@ def check_upgrade(
 
     if judging.judge_mode() == "server":
         breakages, dropped, rules_status = _server_breakages(
-            root, package, notes_text, source_link
+            root, package, notes_text, source_link, files
         )
         result["rules_status"] = rules_status
         if breakages:
@@ -694,7 +817,9 @@ def check_upgrade(
         result["next_step"] = prompts.NEXT_STEPS["no_notes"]
     else:
         result["next_step"] = prompts.NEXT_STEPS["judge_evidence"]
-    return result
+    if walk.warnings():
+        result["warnings"] = walk.warnings()
+    return fit_reply(result)
 
 
 _FROM_IMPORT = re.compile(r"^(\s*)from\s+([\w.]+)\s+import\s+([\w]+)(\s+as\s+\w+)?\s*(#.*)?$")
@@ -768,11 +893,17 @@ def suggest_fix(
     """
     try:
         root = resolve_project_path(project_path)
+        require_dependency_file(root)
         path = file_inside_project(root, file)
     except Exception as exc:  # noqa: BLE001
         return _project_error(exc)
 
     try:
+        if path.stat().st_size > MAX_FILE_BYTES:
+            return _error(
+                f"{file} is larger than {MAX_FILE_BYTES // 1_000_000} MB",
+                "Edit this file by hand from the check_upgrade evidence.",
+            )
         lines = path.read_text(encoding="utf-8").splitlines()
     except (OSError, UnicodeDecodeError) as exc:
         return _error(f"Could not read {file}: {exc}", "Check the file path.")
@@ -786,16 +917,18 @@ def suggest_fix(
         "status": "ok",
         "file": relative_path(root, path),
         "line": line,
-        "before": before,
+        "before": clip_line(before, MAX_NOTE_CHARS),
         "after": after if after != before else None,
-        "old_api": old_api,
-        "replacement": replacement,
-        "note": note or None,
-        "source_link": source_link or None,
+        "old_api": clip_line(old_api),
+        "replacement": clip_line(replacement),
+        "note": clip_line(note, MAX_NOTE_CHARS) if note else None,
+        "source_link": clip_line(source_link) if source_link else None,
         "context": read_context(path, line, context_lines=5),
         "judged_by": "calling_agent",
         "instructions": prompts.SUGGEST_FIX_INSTRUCTIONS,
         "prompts_version": prompts.PROMPTS_VERSION,
+        "untrusted_fields": SUGGEST_FIX_UNTRUSTED_FIELDS,
+        "untrusted_data_notice": prompts.UNTRUSTED_EVIDENCE_NOTICE,
     }
     if result["after"] is None:
         result["confidence"] = "manual"

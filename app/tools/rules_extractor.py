@@ -61,7 +61,10 @@ class RulesExtractor:
         if not self.llm:
             self.last_extraction_status = "unavailable"
             return []
-        user_prompt = f"Package: {package_name}\nRelease notes:\n{notes_text}"
+        user_prompt = (
+            f"Package: {package_name}\n"
+            f"{prompts.untrusted_block('release notes', notes_text)}"
+        )
         try:
             raw = self.llm.call(_SYSTEM_PROMPT, user_prompt, max_tokens=512)
             parsed = json.loads(raw)

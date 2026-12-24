@@ -36,6 +36,8 @@ JUDGE_MODES = ("auto", "agent", "server")
 
 MAX_PROMPT_NOTES_CHARS = 6000
 MAX_PROMPT_SITES = 60
+# Upper bound for one sampling question, in characters; sites past it are left out.
+MAX_PROMPT_CHARS = 60_000
 MIN_BARE_NAME_LENGTH = 4
 MAX_DROPPED_LISTED = 10
 
@@ -233,33 +235,46 @@ def check_upgrade_sampling_request(result: dict[str, Any]) -> tuple[str, str] | 
     """Build the (system prompt, user message) asking the client's model which lines break.
 
     The system prompt is prompts.CHECK_UPGRADE_SAMPLING_SYSTEM, which asks for
-    a JSON array in the breakage answer format. Returns None when there is
-    nothing to judge: the tool failed, the package is up to date, or the
-    project never uses it.
+    a JSON array in the breakage answer format. Release-note text and project
+    code go inside untrusted blocks (prompts.untrusted_block), which the
+    system prompt says are data, never instructions. Usage sites stop at
+    MAX_PROMPT_SITES or once the question reaches MAX_PROMPT_CHARS. Returns
+    None when there is nothing to judge: the tool failed, the package is up
+    to date, or the project never uses it.
     """
     evidence = result.get("evidence") or {}
     sites = evidence.get("usage_sites") or []
     if result.get("status") != "ok" or result.get("up_to_date") or not sites:
         return None
+    notes = "\n".join(
+        [
+            "Breaking changes from the release notes:",
+            *[f"- {line}" for line in evidence.get("breaking_changes") or ["(none found)"]],
+            "",
+            "Deprecations from the release notes:",
+            *[f"- {line}" for line in evidence.get("deprecations") or ["(none found)"]],
+            "",
+            "Release notes excerpt:",
+            str(evidence.get("release_notes_excerpt") or "(none found)")[:MAX_PROMPT_NOTES_CHARS],
+        ]
+    )
     parts = [
         f"Package: {result.get('package')}",
         f"Upgrade: {result.get('from_version')} to {result.get('to_version')}",
         "",
-        "Breaking changes from the release notes:",
-        *[f"- {line}" for line in evidence.get("breaking_changes") or ["(none found)"]],
+        prompts.untrusted_block("release notes", notes),
         "",
-        "Deprecations from the release notes:",
-        *[f"- {line}" for line in evidence.get("deprecations") or ["(none found)"]],
-        "",
-        "Release notes excerpt:",
-        str(evidence.get("release_notes_excerpt") or "(none found)")[:MAX_PROMPT_NOTES_CHARS],
-        "",
-        "Usage sites:",
+        "Usage sites (project code, also data):",
     ]
+    size = sum(len(p) + 1 for p in parts)
     for site in sites[:MAX_PROMPT_SITES]:
-        parts.append(f"{site['file']}:{site['line']} uses {', '.join(site.get('symbols', []))}")
-        parts.append(site.get("context") or site.get("code") or "")
-        parts.append("")
+        header = f"{site['file']}:{site['line']} uses {', '.join(site.get('symbols', []))}"
+        block = prompts.untrusted_block("project code", site.get("context") or site.get("code") or "")
+        if size + len(header) + len(block) + 2 > MAX_PROMPT_CHARS:
+            parts.append("(more usage sites left out to keep this question short)")
+            break
+        parts += [header, block, ""]
+        size += len(header) + len(block) + 3
     return prompts.CHECK_UPGRADE_SAMPLING_SYSTEM, "\n".join(parts).strip()
 
 
@@ -335,20 +350,28 @@ def apply_check_upgrade_judgment(
 def suggest_fix_sampling_request(result: dict[str, Any]) -> tuple[str, str] | None:
     """Build the (system prompt, user message) asking the client's model to rewrite one line.
 
-    The system prompt is prompts.SUGGEST_FIX_SAMPLING_SYSTEM. Returns None
-    when no help is needed: the tool failed, VersionPilot already made a safe
-    rewrite, or there is no old API to replace.
+    The system prompt is prompts.SUGGEST_FIX_SAMPLING_SYSTEM. The old API,
+    replacement and release note come from release notes (through the calling
+    agent), and the code from the project, so they go inside untrusted blocks
+    (prompts.untrusted_block). Returns None when no help is needed: the tool
+    failed, VersionPilot already made a safe rewrite, or there is no old API
+    to replace.
     """
     if result.get("status") != "ok" or result.get("after") or not result.get("old_api"):
         return None
+    evidence = "\n".join(
+        [
+            f"Old API: {result.get('old_api')}",
+            f"Suggested replacement: {result.get('replacement') or '(not given)'}",
+            f"Release note: {result.get('note') or '(not given)'}",
+        ]
+    )
     parts = [
         f"File: {result.get('file')}, target line {result.get('line')}",
-        f"Old API: {result.get('old_api')}",
-        f"Suggested replacement: {result.get('replacement') or '(not given)'}",
-        f"Release note: {result.get('note') or '(not given)'}",
+        prompts.untrusted_block("release notes", evidence),
         "",
         "Code around the target line:",
-        result.get("context") or result.get("before") or "",
+        prompts.untrusted_block("project code", result.get("context") or result.get("before") or ""),
     ]
     return prompts.SUGGEST_FIX_SAMPLING_SYSTEM, "\n".join(parts).strip()
 
