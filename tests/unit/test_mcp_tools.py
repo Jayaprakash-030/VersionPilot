@@ -5,7 +5,9 @@ from pathlib import Path
 
 import pytest
 
-from app.core.models import DependencySpec
+from app import local_scan
+from app.core import dependency_freshness
+from app.core.models import SecurityMetrics
 from app.mcp_server import project, tools
 
 
@@ -41,7 +43,16 @@ def sample_project(tmp_path: Path) -> Path:
 @pytest.fixture
 def offline(monkeypatch):
     latest = {"oldlib": "2.0.0", "requests": "2.32.3", "unpinned-pkg": "1.0.0"}
-    monkeypatch.setattr(tools, "_fetch_latest_pypi_version", lambda name: latest.get(name))
+    monkeypatch.setattr(
+        dependency_freshness,
+        "_fetch_latest_pypi_version",
+        lambda name, timeout_seconds=8: latest.get(name),
+    )
+    monkeypatch.setattr(
+        local_scan,
+        "fetch_security_metrics",
+        lambda deps, timeout_seconds=8: SecurityMetrics(critical=0, high=1, medium=0, low=0),
+    )
     monkeypatch.setattr(
         tools,
         "_query_osv",
@@ -91,7 +102,6 @@ class FakeExtractor:
 def reset_hooks():
     yield
     tools.set_rules_extractor_factory(None)
-    project.set_dependency_loader(None)
 
 
 # ----------------------------------------------------------------------
@@ -104,18 +114,18 @@ def test_resolve_project_path_rejects_missing(tmp_path):
         project.resolve_project_path(str(tmp_path / "nope"))
 
 
-def test_fallback_loader_reads_requirements_and_pyproject(tmp_path):
+def test_resolve_project_path_rejects_empty():
+    with pytest.raises(project.ProjectPathError):
+        project.resolve_project_path("  ")
+
+
+def test_load_dependencies_reads_requirements_and_pyproject(tmp_path):
     (tmp_path / "requirements.txt").write_text("a==1.0\n", encoding="utf-8")
     (tmp_path / "pyproject.toml").write_text(
         '[project]\nname="x"\ndependencies=["b>=2", "a==9"]\n', encoding="utf-8"
     )
-    names = [s.name for s in project.load_dependencies(str(tmp_path))]
+    names = sorted(s.name for s in project.load_dependencies(str(tmp_path)))
     assert names == ["a", "b"]
-
-
-def test_custom_dependency_loader_is_used(tmp_path):
-    project.set_dependency_loader(lambda path: [DependencySpec("custom", "1.0")])
-    assert project.load_dependencies(str(tmp_path)) == [DependencySpec("custom", "1.0")]
 
 
 def test_iter_python_files_skips_virtualenvs(sample_project):
@@ -145,17 +155,26 @@ def test_file_inside_project_blocks_escape(sample_project):
 def test_health_report_summarises_dependencies(sample_project, offline):
     result = tools.health_report(str(sample_project))
     assert result["status"] == "ok"
+    assert result["dependency_files"] == ["requirements.txt"]
     summary = result["summary"]
     assert summary["total_dependencies"] == 3
-    assert summary["outdated_major"] == 1
-    assert summary["unpinned"] == 1
-    assert summary["vulnerable"] == 1
+    assert summary["outdated"] == 1
     assert summary["vulnerabilities_by_severity"]["high"] == 1
-    assert summary["dependency_score"] == pytest.approx(66.67)
-    assert summary["security_score"] == 80.0
+    assert summary["vulnerable_packages"] == ["oldlib"]
+    assert result["breakdown"]["activity_score"] is None
+    assert isinstance(result["health_score"], float)
     oldlib = next(r for r in result["dependencies"] if r["package"] == "oldlib")
     assert oldlib["gap"] == "major"
+    assert oldlib["outdated"] is True
     assert oldlib["vulnerability"] == {"severity": "high", "ids": ["GHSA-1"]}
+    unpinned = next(r for r in result["dependencies"] if r["package"] == "unpinned-pkg")
+    assert unpinned["gap"] == "unpinned"
+
+
+def test_health_report_no_dependency_files(tmp_path, offline):
+    result = tools.health_report(str(tmp_path))
+    assert result["status"] == "error"
+    assert "requirements.txt" in result["next_step"]
 
 
 def test_health_report_bad_path_returns_error(tmp_path, offline):
@@ -190,8 +209,11 @@ def test_scan_project_ranks_major_upgrades(sample_project, offline):
 
 
 def test_scan_project_include_minor(sample_project, offline, monkeypatch):
+    latest = {"oldlib": "1.5.0", "requests": "2.40"}
     monkeypatch.setattr(
-        tools, "_fetch_latest_pypi_version", lambda name: {"oldlib": "1.5.0", "requests": "2.40"}.get(name)
+        dependency_freshness,
+        "_fetch_latest_pypi_version",
+        lambda name, timeout_seconds=8: latest.get(name),
     )
     result = tools.scan_project(str(sample_project), include_minor=True)
     assert {c["package"] for c in result["upgrades_waiting"]} == {"oldlib", "requests"}
@@ -345,3 +367,23 @@ def test_upgrade_plan_prompt_mentions_tools():
     text = tools.upgrade_plan_prompt("/repo", "pydantic", "2.0")
     assert "pydantic to 2.0" in text
     assert "check_upgrade" in text and "suggest_fix" in text
+
+
+def test_get_breaking_changes_says_when_no_notes(monkeypatch):
+    monkeypatch.setattr(
+        tools,
+        "fetch_dependency_release_notes",
+        lambda p, v=None: {
+            "status": "ok",
+            "source": "none",
+            "from_version": "1.0",
+            "to_version": "2.0",
+            "latest_version": "2.0",
+            "upstream_repo_url": None,
+            "notes_text": "",
+        },
+    )
+    result = tools.get_breaking_changes("pkg", "1.0")
+    assert result["status"] == "ok"
+    assert result["source_link"] == "https://pypi.org/project/pkg/#history"
+    assert "No release notes" in result["next_step"]

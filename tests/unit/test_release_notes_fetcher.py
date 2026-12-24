@@ -190,3 +190,13 @@ def test_github_latest_failure_falls_back_to_pypi_description():
     assert result["status"] == "ok"
     assert result["source"] == "pypi_description"
     assert "deprecations" in result["notes_text"]
+
+
+def test_extract_github_repo_url_skips_sponsors_link():
+    from app.analysis.release_notes_fetcher import _extract_github_repo_url
+
+    urls = {
+        "Funding": "https://github.com/sponsors/someone",
+        "Source": "https://github.com/pydantic/pydantic",
+    }
+    assert _extract_github_repo_url(urls, None) == "https://github.com/pydantic/pydantic"

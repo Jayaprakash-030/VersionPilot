@@ -8,41 +8,29 @@ from __future__ import annotations
 import ast
 import os
 from pathlib import Path
-from typing import Callable, Iterator
+from typing import Iterator
 
-from app.core.dependency_parser import (
-    DependencyParserError,
-    parse_pyproject_specs,
-    parse_requirements_specs,
+from app.core.local_project import (
+    NoDependencyFilesError,
+    ProjectPathError,
+    _is_skipped_dir,
+    read_local_dependencies,
+    resolve_project_path as _resolve_local_path,
 )
 from app.core.models import DependencySpec
 
-# Interface the local-folder scanner (wave1/local-scan) is expected to provide:
-#   load(project_path: str) -> list[DependencySpec]
-# It reads the dependency manifests (requirements.txt, pyproject.toml) inside a
-# local folder and raises DependencyParserError when they cannot be parsed.
-DependencyLoader = Callable[[str], list[DependencySpec]]
+__all__ = [
+    "NoDependencyFilesError",
+    "ProjectPathError",
+    "file_inside_project",
+    "find_import_sites",
+    "import_names_for",
+    "iter_python_files",
+    "load_dependencies",
+    "relative_path",
+    "resolve_project_path",
+]
 
-SKIP_DIRS = frozenset(
-    {
-        ".git",
-        ".hg",
-        ".venv",
-        "venv",
-        "env",
-        ".env",
-        ".tox",
-        ".nox",
-        ".mypy_cache",
-        ".pytest_cache",
-        "__pycache__",
-        "node_modules",
-        "site-packages",
-        "build",
-        "dist",
-        ".eggs",
-    }
-)
 MAX_PYTHON_FILES = 5000
 
 # Distribution names whose import name differs from the PyPI name.
@@ -63,76 +51,28 @@ _IMPORT_NAME_OVERRIDES = {
 }
 
 
-class ProjectPathError(ValueError):
-    """Raised when a project path is missing or not a folder."""
-
-
 def resolve_project_path(project_path: str) -> Path:
-    """Return the absolute folder for ``project_path`` or raise ProjectPathError."""
+    """Return the absolute project folder, or raise ProjectPathError.
+
+    Unlike the CLI, an empty path is an error here: an MCP server's working
+    folder is rarely the user's project.
+    """
     if not project_path or not str(project_path).strip():
         raise ProjectPathError("project_path is empty; pass the project's root folder")
-    path = Path(os.path.expanduser(str(project_path))).resolve()
-    if not path.exists():
-        raise ProjectPathError(f"Folder not found: {path}")
-    if not path.is_dir():
-        raise ProjectPathError(f"Not a folder: {path}")
-    return path
-
-
-def _read_text(path: Path) -> str:
-    try:
-        return path.read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError) as exc:
-        raise DependencyParserError(f"Could not read {path.name}: {exc}") from exc
-
-
-def fallback_load_dependencies(project_path: str) -> list[DependencySpec]:
-    """Minimal loader: top-level requirements.txt and pyproject.toml only.
-
-    Used until the local-scan loader is wired in with set_dependency_loader().
-    """
-    root = resolve_project_path(project_path)
-    specs: list[DependencySpec] = []
-    seen: set[str] = set()
-    for name, parser in (
-        ("requirements.txt", parse_requirements_specs),
-        ("pyproject.toml", parse_pyproject_specs),
-    ):
-        manifest = root / name
-        if not manifest.is_file():
-            continue
-        for spec in parser(_read_text(manifest)):
-            if spec.name not in seen:
-                specs.append(spec)
-                seen.add(spec.name)
-    return specs
-
-
-_dependency_loader: DependencyLoader = fallback_load_dependencies
-
-
-def set_dependency_loader(loader: DependencyLoader | None) -> None:
-    """Swap the function that reads a local project's dependencies.
-
-    Pass ``None`` to go back to the built-in fallback.
-    """
-    global _dependency_loader
-    _dependency_loader = loader or fallback_load_dependencies
+    return _resolve_local_path(project_path)
 
 
 def load_dependencies(project_path: str) -> list[DependencySpec]:
-    """Read a local project's declared dependencies through the active loader."""
-    resolve_project_path(project_path)
-    return list(_dependency_loader(project_path))
+    """Read a local project's declared dependencies (via the local-scan reader)."""
+    return list(read_local_dependencies(resolve_project_path(project_path)).dependencies)
 
 
 def iter_python_files(root: Path, limit: int = MAX_PYTHON_FILES) -> Iterator[Path]:
     """Yield project .py files, skipping virtualenvs, caches and build folders."""
     count = 0
-    for dirpath, dirnames, filenames in os.walk(root):
-        dirnames[:] = sorted(
-            d for d in dirnames if d not in SKIP_DIRS and not d.endswith(".egg-info")
-        )
+    for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+        current = Path(dirpath)
+        dirnames[:] = sorted(d for d in dirnames if not _is_skipped_dir(current / d))
         for filename in sorted(filenames):
             if not filename.endswith(".py"):
                 continue

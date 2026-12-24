@@ -32,6 +32,8 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+# MCP server (versionpilot-mcp). Uses the 2.x SDK API (MCPServer).
+mcp = ["mcp>=2.0,<3"]
 dev = [
     "pytest>=8.0.0",
     # Needed by eval fixtures (eval/fixtures/migration_cases)
@@ -46,11 +48,12 @@ Issues = "https://github.com/Jayaprakash-030/VersionPilot/issues"
 
 [project.scripts]
 versionpilot = "app.main:main"
+versionpilot-mcp = "app.mcp_server.server:main"
 
 [tool.setuptools]
 # The repo's config/ folder ships inside the package as app/_config,
 # so the default scoring config works after a pip install.
-packages = ["app", "app.core", "app.agents", "app.analysis", "app.tools", "app._config"]
+packages = ["app", "app.core", "app.agents", "app.analysis", "app.tools", "app.mcp_server", "app._config"]
 package-dir = { "app._config" = "config" }
 
 [tool.setuptools.package-data]
