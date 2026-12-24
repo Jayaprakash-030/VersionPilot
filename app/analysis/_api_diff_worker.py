@@ -406,12 +406,96 @@ def _removed_aliases(old_root: Any, new_root: Any) -> list[tuple[str, str]]:
     return found
 
 
+def _defined_names(root: Any) -> set[str]:
+    """Every name defined anywhere in a tree, private modules included (used to tell a moved object from a removed one)."""
+    names: set[str] = set()
+    for member, is_alias in _walk(root):
+        if not is_alias:
+            try:
+                names.add(member.name)
+            except Exception:  # noqa: BLE001
+                continue
+    return names
+
+
+def _resolves(root: Any, path: str) -> bool:
+    """True when ``path`` can still be imported or reached in the tree.
+
+    An alias counts: numpy 2 still has numpy.sum, as a name numpy/__init__
+    imports from numpy._core. What the alias points at is not checked,
+    because static reading does not expand ``from x import *``, so the
+    target often looks missing when it is not.
+    """
+    return _lookup(root, path) is not None
+
+
+def _served_by_getattr(root: Any, path: str, defined: set[str]) -> bool:
+    """True when ``path`` is likely still served by a module-level ``__getattr__`` that forwards to the moved object.
+
+    numpy 2 moved numpy.core to numpy._core and left numpy/core/*.py as
+    small modules whose ``__getattr__`` hands out the moved objects with a
+    deprecation warning. A removed path counts as served when its parent
+    module still exists, defines ``__getattr__``, and an object with the
+    same name is still defined somewhere in the package. A name that is
+    gone everywhere (numpy.float_) is still treated as removed, even
+    though numpy's own ``__getattr__`` catches it to raise a clearer error.
+    """
+    parent_path, _, name = path.rpartition(".")
+    if not parent_path or name not in defined:
+        return False
+    parent = _lookup(root, parent_path)
+    try:
+        return parent is not None and parent.is_module and "__getattr__" in parent.members
+    except Exception:  # noqa: BLE001
+        return False
+
+
+MAX_INHERITED_LOSSES = 400
+
+
+def _lost_inherited_members(
+    path: str, removed_bases: list[Any], old_root: Any, new_root: Any
+) -> list[str]:
+    """Names a class got from a parent class it no longer has, and no longer has in the new version.
+
+    These are the uses that can actually break when a class loses a
+    parent class: calling ``obj.method()`` where only the old parent gave
+    the class that method. When a parent was only moved or renamed, the
+    class still has those members, so nothing is returned. Returns [] when
+    either class cannot be read fully.
+    """
+    new_cls = _lookup(new_root, path)
+    if new_cls is None:
+        return []
+    try:
+        new_names = set(new_cls.all_members)
+    except Exception:  # noqa: BLE001
+        return []
+    lost: set[str] = set()
+    for base in removed_bases:
+        try:
+            base_path = base if isinstance(base, str) else base.canonical_path
+        except Exception:  # noqa: BLE001
+            continue
+        base_obj = _lookup(old_root, base_path)
+        if base_obj is None or getattr(base_obj, "is_alias", False):
+            continue
+        try:
+            names = set(base_obj.all_members)
+        except Exception:  # noqa: BLE001
+            continue
+        lost.update(n for n in names - new_names if not n.startswith("_"))
+    return sorted(lost)
+
+
 def _compare_module(old_root: Any, new_root: Any) -> list[dict[str, Any]]:
     """List every change between two versions of one top-level module as plain dicts."""
     aliases = _alias_map(old_root)
     new_index = _name_index(new_root)
+    defined = _defined_names(new_root)
     changes: list[dict[str, Any]] = []
     seen: set[tuple[str, str, str]] = set()
+    lost_members: list[dict[str, Any]] = []
 
     for breakage in griffe.find_breaking_changes(old_root, new_root):
         kind = breakage.kind.name
@@ -447,6 +531,35 @@ def _compare_module(old_root: Any, new_root: Any) -> list[dict[str, Any]]:
                 public_paths=_public_paths(path, aliases),
             )
             if kind == "OBJECT_REMOVED":
+                # Public names that still work in the new version are not
+                # breaks: numpy.sum still resolves after numpy moved
+                # numpy.core.fromnumeric to numpy._core. Names still handed
+                # out by a module-level __getattr__ shim are kept apart as
+                # deprecations ("shim_paths").
+                still, shim, gone = [], [], []
+                for public in change["public_paths"]:
+                    if _resolves(new_root, public):
+                        still.append(public)
+                    elif _served_by_getattr(new_root, public, defined):
+                        shim.append(public)
+                    else:
+                        gone.append(public)
+                if not gone and not shim and change["public_paths"]:
+                    continue
+                change["public_paths"] = gone
+                if not gone:
+                    change.update(
+                        kind="OBJECT_MOVED",
+                        severity="low",
+                        description=(
+                            f"{path} moved inside the package; its old import path still works through a "
+                            f"compatibility module that may warn"
+                        ),
+                    )
+                if shim:
+                    change["shim_paths"] = shim
+                if still:
+                    change["still_importable_as"] = still[:MAX_PUBLIC_PATHS]
                 try:
                     change["in_class"] = bool(breakage.obj.parent.is_class)
                 except Exception:  # noqa: BLE001
@@ -455,6 +568,29 @@ def _compare_module(old_root: Any, new_root: Any) -> list[dict[str, Any]]:
                 if replacement:
                     change["replacement"] = replacement
                     change["hint"] = reason
+            if kind == "CLASS_REMOVED_BASE" and len(lost_members) < MAX_INHERITED_LOSSES:
+                old_cls = _lookup(old_root, path)
+                if old_cls is not None:
+                    for name in _lost_inherited_members(path, list(breakage.old_value or []), old_root, new_root):
+                        try:
+                            if name in old_cls.members:
+                                continue  # its own member; griffe compares it directly
+                        except Exception:  # noqa: BLE001
+                            continue
+                        member = f"{path}.{name}"
+                        lost_members.append(
+                            {
+                                "kind": "OBJECT_REMOVED",
+                                "severity": "high",
+                                "symbol": member,
+                                "object_kind": "attribute",
+                                "in_class": True,
+                                "description": (
+                                    f"{member} is gone: {path} got it from a parent class it no longer has"
+                                ),
+                                "public_paths": _public_paths(member, aliases),
+                            }
+                        )
             key = (kind, path, "")
         if key in seen:
             continue
@@ -464,6 +600,11 @@ def _compare_module(old_root: Any, new_root: Any) -> list[dict[str, Any]]:
             return changes
 
     removed_symbols = {c["symbol"] for c in changes if c["kind"] == "OBJECT_REMOVED"}
+    for change in lost_members:
+        if change["symbol"] in removed_symbols or len(changes) >= MAX_CHANGES:
+            continue
+        removed_symbols.add(change["symbol"])
+        changes.append(change)
     for path, now in _removed_aliases(old_root, new_root):
         if path in removed_symbols:
             continue
