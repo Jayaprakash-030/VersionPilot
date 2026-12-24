@@ -37,6 +37,11 @@ SKIPPED_DIR_NAMES = frozenset(
 )
 
 
+# Files larger than this are skipped: hand-written code is far smaller, and
+# parsing a huge generated file can take minutes or run out of memory.
+MAX_SCAN_FILE_BYTES = 2_000_000
+
+
 @dataclass(frozen=True)
 class DeprecatedAPIFinding:
     """One place in the code that uses a deprecated API.
@@ -86,9 +91,10 @@ class DeprecatedAPIScanner:
         environments (any folder holding a pyvenv.cfg file, plus names like
         "venv" and "env"), hidden folders such as ".git" or ".venv",
         "site-packages", "node_modules", "__pycache__", build output ("build",
-        "dist", "*.egg-info") and similar. A file that cannot be read is
-        skipped and its path added to ``skipped_files``, so one bad file does
-        not stop the scan.
+        "dist", "*.egg-info") and similar. A file that cannot be read, is
+        larger than MAX_SCAN_FILE_BYTES, or is nested too deeply for Python's
+        parser is skipped and its path added to ``skipped_files``, so one bad
+        file does not stop the scan.
 
         Args:
             repo_path: Path to a local copy of the project.
@@ -107,8 +113,13 @@ class DeprecatedAPIScanner:
         findings: List[DeprecatedAPIFinding] = []
         for file_path in self._iter_project_python_files(root):
             try:
+                if file_path.stat().st_size > MAX_SCAN_FILE_BYTES:
+                    self.skipped_files.append(str(file_path))
+                    continue
                 findings.extend(self.scan_python_file(str(file_path)))
-            except DeprecatedAPIScannerError:
+            except (DeprecatedAPIScannerError, OSError, RecursionError, MemoryError):
+                # A file too deeply nested for Python's parser (RecursionError
+                # or MemoryError) is skipped like an unreadable one.
                 self.skipped_files.append(str(file_path))
         return findings
 

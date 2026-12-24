@@ -64,6 +64,9 @@ class VersionPilotState(TypedDict):
         permanent_failure: True when the V1 pipeline found a problem a retry
             cannot fix (a bad GitHub URL, or a repository GitHub does not
             know), so the graph skips recovery.
+        transient_failed_steps: The failed steps whose error was a passing
+            network problem (timeout, dropped connection, rate limit or
+            server error). The graph only retries when this is not empty.
         telemetry: Run statistics: model name, time spent in each node, total
             time, LLM (large language model) tokens used and estimated cost.
         final_report: The finished report, written by the report node. It may
@@ -106,6 +109,7 @@ class VersionPilotState(TypedDict):
     failed_steps: list[str]
     failed_reasons: dict[str, str]
     permanent_failure: bool
+    transient_failed_steps: list[str]
 
     # telemetry
     telemetry: dict
@@ -161,6 +165,7 @@ def create_initial_state(
         failed_steps=[],
         failed_reasons={},
         permanent_failure=False,
+        transient_failed_steps=[],
         telemetry={
             "model": "",
             "node_timings_ms": {},

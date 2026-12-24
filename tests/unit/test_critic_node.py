@@ -207,15 +207,25 @@ class TestShouldRetryOrReport:
         assert should_retry_or_report(state) == "report"
 
     def test_fails_goes_to_recovery(self):
-        state = _state(critic_passed=False, retry_count=0)
+        state = _state(
+            critic_passed=False, retry_count=0, transient_failed_steps=["vulnerability_scanner"]
+        )
         assert should_retry_or_report(state) == "recovery"
+
+    def test_fails_without_transient_failure_goes_to_report(self):
+        # The critic disagreeing with data that was collected fine, or a step
+        # that failed for good, would only repeat on a retry.
+        state = _state(critic_passed=False, retry_count=0, transient_failed_steps=[])
+        assert should_retry_or_report(state) == "report"
 
     def test_max_retries_goes_to_report(self):
         state = _state(critic_passed=False, retry_count=2)
         assert should_retry_or_report(state) == "report"
 
     def test_one_retry_still_goes_to_recovery(self):
-        state = _state(critic_passed=False, retry_count=1)
+        state = _state(
+            critic_passed=False, retry_count=1, transient_failed_steps=["github_data_collector"]
+        )
         assert should_retry_or_report(state) == "recovery"
 
 

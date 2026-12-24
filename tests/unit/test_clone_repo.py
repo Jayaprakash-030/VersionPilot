@@ -163,3 +163,84 @@ class TestCloneRepoCleanup:
             result = ToolRegistry().clone_repo("https://github.com/org/repo")
         assert result["repo_path"] == str(target)
         assert target.exists()
+
+
+class TestCloneRepoOnlyClonesGitHubLinks:
+    @patch("app.tools.tool_registry.subprocess.run")
+    def test_gitlab_link_is_refused_without_running_git(self, mock_run):
+        result = ToolRegistry().clone_repo("https://gitlab.com/gitlab-org/gitlab-runner")
+        assert result["status"] == "error"
+        assert result["transient"] is False
+        mock_run.assert_not_called()
+
+    @patch("app.tools.tool_registry.subprocess.run")
+    def test_option_like_target_is_refused(self, mock_run):
+        result = ToolRegistry().clone_repo("--upload-pack=touch /tmp/pwned")
+        assert result["status"] == "error"
+        mock_run.assert_not_called()
+
+    @patch("app.tools.tool_registry.tempfile.mkdtemp", return_value="/tmp/versionpilot-abc")
+    @patch("app.tools.tool_registry.subprocess.run")
+    def test_url_goes_after_double_dash_in_canonical_form(self, mock_run, _mkdtemp):
+        mock_run.return_value = CompletedProcess(args=[], returncode=0, stdout="", stderr="")
+        ToolRegistry().clone_repo("https://github.com/org/repo/tree/main")
+        cmd = mock_run.call_args[0][0]
+        assert cmd[cmd.index("--") + 1] == "https://github.com/org/repo"
+        assert cmd.index("--depth=1") < cmd.index("--")
+
+    @patch("app.tools.tool_registry.tempfile.mkdtemp", return_value="/tmp/versionpilot-abc")
+    @patch("app.tools.tool_registry.subprocess.run")
+    def test_git_never_prompts_for_a_password(self, mock_run, _mkdtemp):
+        mock_run.return_value = CompletedProcess(args=[], returncode=0, stdout="", stderr="")
+        ToolRegistry().clone_repo("https://github.com/org/private")
+        assert mock_run.call_args.kwargs["env"]["GIT_TERMINAL_PROMPT"] == "0"
+
+    @patch("app.tools.tool_registry.tempfile.mkdtemp", return_value="/tmp/versionpilot-abc")
+    @patch("app.tools.tool_registry.subprocess.run")
+    def test_network_error_is_transient_but_missing_repo_is_not(self, mock_run, _mkdtemp):
+        mock_run.return_value = CompletedProcess(
+            args=[], returncode=128, stdout="",
+            stderr="fatal: unable to access: Could not resolve host: github.com",
+        )
+        assert ToolRegistry().clone_repo("https://github.com/org/repo")["transient"] is True
+        mock_run.return_value = CompletedProcess(
+            args=[], returncode=128, stdout="", stderr="fatal: repository not found",
+        )
+        assert ToolRegistry().clone_repo("https://github.com/org/repo")["transient"] is False
+
+
+class TestEvidenceNodePermanentFailure:
+    def test_invalid_url_is_not_cloned_or_fetched(self):
+        from app.agents.evidence_node import evidence_node
+
+        registry = _noop_registry()
+        registry.run_v1_pipeline.return_value = {
+            **registry.run_v1_pipeline.return_value,
+            "failed_steps": ["github_data_collector", "dependency_parser"],
+            "failed_reasons": {"github_data_collector": "Repo URL must be a GitHub URL"},
+            "permanent_failure": True,
+        }
+        state = _base_state(repo_url="https://gitlab.com/gitlab-org/gitlab-runner", repo_path="")
+        with patch("app.agents.evidence_node.ToolRegistry", return_value=registry), \
+             patch("app.agents.evidence_node.RulesExtractor"):
+            result = evidence_node(state)
+
+        registry.clone_repo.assert_not_called()
+        registry.list_dependencies.assert_not_called()
+        skipped = {p["source"] for p in result["provenance"] if p["status"] == "skipped"}
+        assert {"clone_repo", "list_dependencies"} <= skipped
+        assert result["permanent_failure"] is True
+
+    def test_transient_clone_failure_is_listed_for_retry(self):
+        from app.agents.evidence_node import evidence_node
+
+        registry = _noop_registry()
+        registry.clone_repo.return_value = {
+            "status": "error", "error": "Could not resolve host", "transient": True,
+        }
+        with patch("app.agents.evidence_node.ToolRegistry", return_value=registry), \
+             patch("app.agents.evidence_node.RulesExtractor") as MockExtractor:
+            MockExtractor.return_value.build_rules_dict.return_value = {}
+            result = evidence_node(_base_state(repo_path=""))
+        assert "clone_repo" in result["transient_failed_steps"]
+        assert result["failed_reasons"]["clone_repo"] == "Could not resolve host"

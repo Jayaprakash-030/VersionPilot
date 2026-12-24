@@ -19,6 +19,8 @@ from app.agents.llm_client import LLMClient, merge_llm_usage
 
 # The risk labels the scoring node can produce (see app/core/risk_scoring.py
 # and app/core/pipeline.determine_risk_level), compared in lower case.
+# Scoring already lifts "Low" to "Medium" when there is a critical or high
+# vulnerability, so check 3 below only fires on a scoring bug.
 RISK_LABELS = ("low", "medium", "high", "unknown")
 
 # The wording lives in app/prompts.py with every other prompt.
@@ -26,7 +28,7 @@ _SYSTEM_PROMPT = prompts.CRITIC_SYSTEM
 
 
 def _deterministic_check(state: VersionPilotState) -> tuple[bool, str]:
-    """Run three fixed consistency checks, used when the LLM is missing or its answer is unusable.
+    """Run three fixed consistency checks; they always run, with or without the LLM.
 
     The checks, in order (the first one that fails is reported):
     1. Health score above 80 while any data-collection step failed.
@@ -83,12 +85,16 @@ def _deterministic_check(state: VersionPilotState) -> tuple[bool, str]:
 def critic_node(state: VersionPilotState) -> dict:
     """Decide whether the scored results are consistent enough to report.
 
-    When an API key is set, sends the scores, failed steps and metrics to the
-    LLM and expects JSON with a true/false "passed" and a text "feedback". If
-    there is no key, the call fails, or the answer has the wrong shape, it
-    uses _deterministic_check instead. The agent_trace entry records which
-    path was taken ("complete", or "fallback" with reason "llm_error" or
-    "llm_unavailable").
+    The fixed checks in _deterministic_check always run. When an API key is
+    set, the LLM is asked too, with the scores, failed steps and metrics,
+    and must return JSON with a true/false "passed" and a text "feedback".
+    The result passes only when both agree it passes, so an LLM cannot
+    switch off a fixed check (for example "Low risk with a high
+    vulnerability"); it can only add a failure of its own. If there is no
+    key, the call fails, or the answer has the wrong shape, the fixed checks
+    decide alone. The agent_trace entry records which path was taken
+    ("complete", or "fallback" with reason "llm_error" or "llm_unavailable")
+    and whether the fixed checks passed.
 
     Reads state keys: health_score, risk_level, breakdown, failed_steps,
     dependency_metrics, security_metrics, data_completeness,
@@ -101,8 +107,8 @@ def critic_node(state: VersionPilotState) -> dict:
     trace = list(state.get("agent_trace", []))
     telemetry = dict(state.get("telemetry") or {})
 
-    passed = False
-    feedback = ""
+    fixed_passed, fixed_feedback = _deterministic_check(state)
+    passed, feedback = fixed_passed, fixed_feedback
 
     if LLMClient.is_available():
         try:
@@ -128,18 +134,35 @@ def critic_node(state: VersionPilotState) -> dict:
             raw_feedback = result.get("feedback", "")
             if not isinstance(raw_feedback, str):
                 raise ValueError("critic response 'feedback' must be a string")
-            passed = raw_passed
-            feedback = raw_feedback
-            trace.append({"node": "critic", "status": "complete", "passed": passed})
-        except Exception:
-            passed, feedback = _deterministic_check(state)
+            if not fixed_passed:
+                passed, feedback = False, fixed_feedback
+            else:
+                passed, feedback = raw_passed, raw_feedback
             trace.append(
-                {"node": "critic", "status": "fallback", "reason": "llm_error"}
+                {
+                    "node": "critic",
+                    "status": "complete",
+                    "passed": passed,
+                    "fixed_checks_passed": fixed_passed,
+                }
+            )
+        except Exception:
+            trace.append(
+                {
+                    "node": "critic",
+                    "status": "fallback",
+                    "reason": "llm_error",
+                    "fixed_checks_passed": fixed_passed,
+                }
             )
     else:
-        passed, feedback = _deterministic_check(state)
         trace.append(
-            {"node": "critic", "status": "fallback", "reason": "llm_unavailable"}
+            {
+                "node": "critic",
+                "status": "fallback",
+                "reason": "llm_unavailable",
+                "fixed_checks_passed": fixed_passed,
+            }
         )
 
     return {

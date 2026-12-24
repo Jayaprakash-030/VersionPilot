@@ -14,6 +14,7 @@ import json
 from typing import Any
 
 from app import prompts
+from app.agents.untrusted import untrusted_block
 from app.agents.llm_client import LLMClient, merge_llm_usage
 
 # The wording lives in app/prompts.py with every other prompt.
@@ -100,10 +101,12 @@ def filter_migration_plan(
         }
         for _, step, candidate_id in heuristic_candidates
     ]
+    # The step text comes from package release notes, which anyone who
+    # publishes a package can write, so it is marked as data.
     user_prompt = (
         f"repo_url: {repo_url}\n"
         "candidate_steps:\n"
-        f"{json.dumps(candidates_payload)}"
+        f"{untrusted_block('candidate steps', json.dumps(candidates_payload))}"
     )
 
     try:

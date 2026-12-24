@@ -6,7 +6,7 @@ from app.core.pipeline import run_pipeline
 
 
 class TestPipelineIntegration(unittest.TestCase):
-    @patch("app.core.pipeline.count_outdated_dependencies")
+    @patch("app.core.pipeline.check_dependency_freshness")
     @patch("app.core.pipeline.fetch_security_metrics")
     @patch("app.core.pipeline.fetch_dependencies")
     @patch("app.core.pipeline.fetch_repo_metrics")
@@ -23,7 +23,10 @@ class TestPipelineIntegration(unittest.TestCase):
             DependencySpec(name="requests", version="2.31.0"),
             DependencySpec(name="fastapi", version="0.110.0"),
         ]
-        mock_outdated.return_value = 1
+        mock_outdated.return_value = [
+            {"name": "requests", "status": "ok", "outdated": True},
+            {"name": "fastapi", "status": "ok", "outdated": False},
+        ]
         mock_sec.return_value = SecurityMetrics(critical=0, high=1, medium=1, low=0)
 
         report = run_pipeline("https://github.com/org/repo")

@@ -21,9 +21,18 @@ _PIPELINE_RESULT = {
 }
 
 
-def _mock_registry():
+# A lookup that timed out: the only kind of failure a retry can fix.
+_TRANSIENT_RESULT = {
+    **_PIPELINE_RESULT,
+    "failed_steps": ["vulnerability_scanner"],
+    "failed_reasons": {"vulnerability_scanner": "OSV request timed out"},
+    "transient_failed_steps": ["vulnerability_scanner"],
+}
+
+
+def _mock_registry(pipeline_result=None):
     registry = MagicMock()
-    registry.run_v1_pipeline.return_value = _PIPELINE_RESULT
+    registry.run_v1_pipeline.return_value = pipeline_result or _PIPELINE_RESULT
     registry.list_dependencies.return_value = {"status": "ok", "dependencies": []}
     registry.fetch_dependency_release_notes.return_value = {"status": "ok", "notes": ""}
     registry.scan_deprecated_apis.return_value = {"status": "ok", "findings": [], "summary": {}}
@@ -41,6 +50,14 @@ def mock_externals():
         patch("app.agents.critic_node.LLMClient.is_available", return_value=False),
     ):
         yield
+
+
+def _transient_externals():
+    """Patch the evidence tools so every V1 pipeline run reports a timed-out lookup."""
+    return patch(
+        "app.agents.evidence_node.ToolRegistry",
+        return_value=_mock_registry(_TRANSIENT_RESULT),
+    )
 
 
 def _initial_state():
@@ -72,20 +89,20 @@ def _make_critic(fail_times: int):
 
 class TestRetryThenPass:
     def test_retry_count_is_1_after_one_failure(self):
-        with patch("app.agents.graph.critic_node", _make_critic(fail_times=1)):
+        with _transient_externals(), patch("app.agents.graph.critic_node", _make_critic(fail_times=1)):
             graph = build_graph()
             result = graph.invoke(_initial_state())
         assert result["retry_count"] == 1
 
     def test_recovery_appears_in_trace(self):
-        with patch("app.agents.graph.critic_node", _make_critic(fail_times=1)):
+        with _transient_externals(), patch("app.agents.graph.critic_node", _make_critic(fail_times=1)):
             graph = build_graph()
             result = graph.invoke(_initial_state())
         nodes = [e["node"] for e in result["agent_trace"]]
         assert "recovery" in nodes
 
     def test_graph_reaches_report_after_retry(self):
-        with patch("app.agents.graph.critic_node", _make_critic(fail_times=1)):
+        with _transient_externals(), patch("app.agents.graph.critic_node", _make_critic(fail_times=1)):
             graph = build_graph()
             result = graph.invoke(_initial_state())
         nodes = [e["node"] for e in result["agent_trace"]]
@@ -95,20 +112,20 @@ class TestRetryThenPass:
 
 class TestMaxRetries:
     def test_graph_reaches_report_when_critic_always_fails(self):
-        with patch("app.agents.graph.critic_node", _make_critic(fail_times=99)):
+        with _transient_externals(), patch("app.agents.graph.critic_node", _make_critic(fail_times=99)):
             graph = build_graph()
             result = graph.invoke(_initial_state())
         nodes = [e["node"] for e in result["agent_trace"]]
         assert "report" in nodes
 
     def test_retry_count_capped_at_2(self):
-        with patch("app.agents.graph.critic_node", _make_critic(fail_times=99)):
+        with _transient_externals(), patch("app.agents.graph.critic_node", _make_critic(fail_times=99)):
             graph = build_graph()
             result = graph.invoke(_initial_state())
         assert result["retry_count"] == 2
 
     def test_confidence_degraded_after_two_retries(self):
-        with patch("app.agents.graph.critic_node", _make_critic(fail_times=99)):
+        with _transient_externals(), patch("app.agents.graph.critic_node", _make_critic(fail_times=99)):
             graph = build_graph()
             result = graph.invoke(_initial_state())
         # Two recovery passes: 1.0 → 0.8 → 0.6 (but scoring_node recomputes from failed_steps)
@@ -129,7 +146,7 @@ class TestHappyPathNoRecovery:
 
 class TestRecoveryRefetchesEvidence:
     def test_evidence_runs_again_after_each_recovery(self):
-        with patch("app.agents.graph.critic_node", _make_critic(fail_times=99)):
+        with _transient_externals(), patch("app.agents.graph.critic_node", _make_critic(fail_times=99)):
             graph = build_graph()
             result = graph.invoke(_initial_state())
         nodes = [e["node"] for e in result["agent_trace"]]
@@ -141,8 +158,7 @@ class TestRecoveryRefetchesEvidence:
 
     def test_retry_refetches_data_and_drops_old_failures(self):
         registry = _mock_registry()
-        failed_pipeline = {**_PIPELINE_RESULT, "failed_steps": ["vulnerability_scanner"]}
-        registry.run_v1_pipeline.side_effect = [failed_pipeline, _PIPELINE_RESULT]
+        registry.run_v1_pipeline.side_effect = [_TRANSIENT_RESULT, _PIPELINE_RESULT]
         with (
             patch("app.agents.evidence_node.ToolRegistry", return_value=registry),
             patch("app.agents.graph.critic_node", _make_critic(fail_times=1)),
@@ -179,3 +195,77 @@ class TestNoRetryOnPermanentFailure:
         assert result["retry_count"] == 0
         assert registry.run_v1_pipeline.call_count == 1
         assert result["final_report"]
+
+
+class TestNoRetryWhenARetryCannotHelp:
+    def test_critic_disagreement_without_failures_reports_once(self):
+        registry = _mock_registry()
+        with (
+            patch("app.agents.evidence_node.ToolRegistry", return_value=registry),
+            patch("app.agents.graph.critic_node", _make_critic(fail_times=99)),
+        ):
+            result = build_graph().invoke(_initial_state())
+
+        assert registry.run_v1_pipeline.call_count == 1
+        assert result["retry_count"] == 0
+        assert result["final_report"]["risk_level"] == "Unverified"
+
+    def test_github_403_is_not_retried(self):
+        registry = _mock_registry(
+            {
+                **_PIPELINE_RESULT,
+                "failed_steps": ["github_data_collector"],
+                "failed_reasons": {"github_data_collector": "HTTP Error 403: rate limit exceeded"},
+                "transient_failed_steps": [],
+            }
+        )
+        with (
+            patch("app.agents.evidence_node.ToolRegistry", return_value=registry),
+            patch("app.agents.graph.critic_node", _make_critic(fail_times=99)),
+        ):
+            result = build_graph().invoke(_initial_state())
+
+        assert registry.run_v1_pipeline.call_count == 1
+        assert "recovery" not in [e["node"] for e in result["agent_trace"]]
+
+
+class TestOneHighVulnerability:
+    """The review's repro: one high vulnerability on an otherwise healthy repo."""
+
+    def _registry(self):
+        return _mock_registry(
+            {
+                **_PIPELINE_RESULT,
+                "repo_metrics": {
+                    "stars": 500, "forks": 50, "last_commit_days": 1,
+                    "last_release_days": 5, "open_issues": 0, "closed_issues": 50,
+                },
+                "dependency_metrics": {"total_dependencies": 4, "outdated_dependencies": 0},
+                "security_metrics": {"critical": 0, "high": 1, "medium": 0, "low": 0},
+            }
+        )
+
+    def test_runs_once_and_reports_medium(self):
+        registry = self._registry()
+        with patch("app.agents.evidence_node.ToolRegistry", return_value=registry):
+            result = build_graph().invoke(_initial_state())
+
+        assert registry.run_v1_pipeline.call_count == 1
+        assert result["retry_count"] == 0
+        assert result["critic_passed"] is True
+        assert result["final_report"]["risk_level"] == "Medium"
+
+    def test_llm_critic_saying_pass_cannot_make_it_low(self):
+        llm = MagicMock()
+        llm.call.return_value = '{"passed": true, "feedback": "looks fine"}'
+        llm.input_tokens = llm.output_tokens = 0
+        llm.estimated_cost_usd = 0.0
+        with (
+            patch("app.agents.evidence_node.ToolRegistry", return_value=self._registry()),
+            patch("app.agents.critic_node.LLMClient.is_available", return_value=True),
+            patch("app.agents.critic_node.LLMClient", return_value=llm),
+        ):
+            result = build_graph().invoke(_initial_state())
+
+        assert result["risk_level"] == "Medium"
+        assert result["final_report"]["risk_level"] == "Medium"

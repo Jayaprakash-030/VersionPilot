@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from unittest.mock import MagicMock, patch
 
 from app.tools.rules_extractor import RulesExtractor, _SYSTEM_PROMPT
@@ -101,3 +102,54 @@ def test_build_rules_dict_skips_rules_missing_symbol():
     extractor = RulesExtractor(llm_client=_mock_llm(json.dumps(bad_rules)))
     result = extractor.build_rules_dict("flask", "some notes")
     assert result == {}
+
+
+def test_build_rules_dict_drops_non_dict_items_and_bad_symbols():
+    # The review's repro: strings, numbers and a list as a symbol used to raise TypeError.
+    reply = json.dumps([
+        "flask.ext",
+        42,
+        {"symbol": ["flask.ext"], "replacement": "x"},
+        {"symbol": 7, "replacement": "x"},
+        {"symbol": "   "},
+        {"symbol": " flask.Markup ", "replacement": "markupsafe.Markup", "severity": "high"},
+    ])
+    extractor = RulesExtractor(llm_client=_mock_llm(reply))
+    rules = extractor.build_rules_dict("flask", "notes")
+    assert rules == {
+        "flask": {
+            "deprecated_symbols": {
+                "flask.Markup": {
+                    "replacement": "markupsafe.Markup",
+                    "severity": "high",
+                    "note": "",
+                }
+            }
+        }
+    }
+
+
+def test_build_rules_dict_clamps_severity_and_text_fields():
+    reply = json.dumps([
+        {"symbol": "pkg.old", "severity": "catastrophic", "replacement": 5, "note": ["x"]},
+        {"symbol": "pkg.other", "severity": "LOW"},
+    ])
+    extractor = RulesExtractor(llm_client=_mock_llm(reply))
+    symbols = extractor.build_rules_dict("pkg", "notes")["pkg"]["deprecated_symbols"]
+    assert symbols["pkg.old"] == {"replacement": "", "severity": "medium", "note": ""}
+    assert symbols["pkg.other"]["severity"] == "low"
+
+
+def test_build_rules_dict_with_only_bad_items_is_empty():
+    extractor = RulesExtractor(llm_client=_mock_llm(json.dumps([1, "a", None])))
+    assert extractor.build_rules_dict("pkg", "notes") == {}
+
+
+def test_cleaned_rules_scan_without_crashing(tmp_path):
+    from app.analysis.deprecated_api_scanner import DeprecatedAPIScanner
+
+    (tmp_path / "app.py").write_text("import flask\nflask.Markup('x')\n", encoding="utf-8")
+    reply = json.dumps([{"symbol": 3}, {"symbol": "flask.Markup"}])
+    rules = RulesExtractor(llm_client=_mock_llm(reply)).build_rules_dict("flask", "notes")
+    findings = DeprecatedAPIScanner(rules=rules).scan_repository_path(str(tmp_path))
+    assert [f.symbol for f in findings] == ["flask.Markup"]

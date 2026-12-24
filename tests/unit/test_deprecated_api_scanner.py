@@ -101,3 +101,27 @@ class TestScannerFolderWalkAndImports(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_deeply_nested_file_is_skipped_not_fatal(tmp_path):
+    from app.analysis.deprecated_api_scanner import DeprecatedAPIScanner
+
+    (tmp_path / "ok.py").write_text("import flask\nflask.Markup('x')\n", encoding="utf-8")
+    # Python's parser gives up on this with RecursionError or MemoryError.
+    (tmp_path / "deep.py").write_text("x = 1" + " + 1" * 200_000 + "\n", encoding="utf-8")
+    scanner = DeprecatedAPIScanner(
+        rules={"flask": {"deprecated_symbols": {"flask.Markup": {"replacement": "markupsafe.Markup"}}}}
+    )
+    findings = scanner.scan_repository_path(str(tmp_path))
+    assert [f.symbol for f in findings] == ["flask.Markup"]
+    assert any(path.endswith("deep.py") for path in scanner.skipped_files)
+
+
+def test_very_large_file_is_skipped(tmp_path, monkeypatch):
+    from app.analysis import deprecated_api_scanner as module
+
+    monkeypatch.setattr(module, "MAX_SCAN_FILE_BYTES", 100)
+    (tmp_path / "big.py").write_text("import flask\n" + "#" * 500 + "\n", encoding="utf-8")
+    scanner = module.DeprecatedAPIScanner(rules={})
+    assert scanner.scan_repository_path(str(tmp_path)) == []
+    assert scanner.skipped_files == [str(tmp_path / "big.py")]

