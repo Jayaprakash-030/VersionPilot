@@ -108,18 +108,18 @@ def evidence_node(state: VersionPilotState) -> dict:
     # ------------------------------------------------------------------
     # Step 2: Fetch dependency names for per-dependency release notes
     # ------------------------------------------------------------------
-    dep_names_result = registry.fetch_dependency_names(state["repo_url"])
+    dep_names_result = registry.list_dependencies(state["repo_url"])
     provenance.append(
         {
-            "source": "fetch_dependency_names",
+            "source": "list_dependencies",
             "timestamp": _now_iso(),
             "status": dep_names_result.get("status", "ok"),
         }
     )
     if dep_names_result.get("status") == "error":
-        failed_steps.append("fetch_dependency_names")
+        failed_steps.append("list_dependencies")
     record_migration_check(
-        "fetch_dependency_names", dep_names_result.get("status", "ok")
+        "list_dependencies", dep_names_result.get("status", "ok")
     )
     dependencies: list[dict] = dep_names_result.get("dependencies", [])
     dependency_names = [item["name"] for item in dependencies]

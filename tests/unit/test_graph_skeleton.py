@@ -35,7 +35,7 @@ _MIGRATION_RESULT = {"status": "ok", "steps": []}
 def _mock_registry():
     registry = MagicMock()
     registry.run_v1_pipeline.return_value = _PIPELINE_RESULT
-    registry.fetch_dependency_names.return_value = _DEP_NAMES_RESULT
+    registry.list_dependencies.return_value = _DEP_NAMES_RESULT
     registry.fetch_dependency_release_notes.return_value = _RELEASE_NOTES_RESULT
     registry.scan_deprecated_apis.return_value = _SCAN_RESULT
     registry.analyze_changelog.return_value = _CHANGELOG_RESULT

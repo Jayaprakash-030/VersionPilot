@@ -65,7 +65,7 @@ def test_state_populated_from_pipeline():
          patch("app.agents.evidence_node.RulesExtractor") as MockExtractor:
         registry = MockRegistry.return_value
         registry.run_v1_pipeline.return_value = _PIPELINE_OK
-        registry.fetch_dependency_names.return_value = _DEP_NAMES_OK
+        registry.list_dependencies.return_value = _DEP_NAMES_OK
         registry.fetch_dependency_release_notes.return_value = _NOTES_EMPTY
         registry.generate_migration_plan.return_value = _MIGRATION_OK
 
@@ -88,7 +88,7 @@ def test_provenance_tracked_per_tool():
          patch("app.agents.evidence_node.RulesExtractor") as MockExtractor:
         registry = MockRegistry.return_value
         registry.run_v1_pipeline.return_value = _PIPELINE_OK
-        registry.fetch_dependency_names.return_value = _DEP_NAMES_OK
+        registry.list_dependencies.return_value = _DEP_NAMES_OK
         registry.fetch_dependency_release_notes.return_value = _NOTES_OK
         registry.analyze_changelog.return_value = _CHANGELOG_OK
         registry.generate_migration_plan.return_value = _MIGRATION_OK
@@ -99,7 +99,7 @@ def test_provenance_tracked_per_tool():
 
     sources = [p["source"] for p in result["provenance"]]
     assert "v1_pipeline" in sources
-    assert "fetch_dependency_names" in sources
+    assert "list_dependencies" in sources
     # One entry per dependency for release notes
     assert "release_notes:requests" in sources
     assert "release_notes:flask" in sources
@@ -120,7 +120,7 @@ def test_failed_tool_recorded_in_failed_steps():
          patch("app.agents.evidence_node.RulesExtractor") as MockExtractor:
         registry = MockRegistry.return_value
         registry.run_v1_pipeline.return_value = {"status": "error", "error": "network timeout"}
-        registry.fetch_dependency_names.return_value = _DEP_NAMES_OK
+        registry.list_dependencies.return_value = _DEP_NAMES_OK
         registry.fetch_dependency_release_notes.return_value = _NOTES_EMPTY
         registry.generate_migration_plan.return_value = _MIGRATION_OK
 
@@ -138,7 +138,7 @@ def test_v1_pipeline_failed_steps_merged():
          patch("app.agents.evidence_node.RulesExtractor") as MockExtractor:
         registry = MockRegistry.return_value
         registry.run_v1_pipeline.return_value = pipeline_with_failures
-        registry.fetch_dependency_names.return_value = _DEP_NAMES_OK
+        registry.list_dependencies.return_value = _DEP_NAMES_OK
         registry.fetch_dependency_release_notes.return_value = _NOTES_EMPTY
         registry.generate_migration_plan.return_value = _MIGRATION_OK
 
@@ -155,7 +155,7 @@ def test_release_notes_failure_reduces_only_migration_completeness():
         registry = MockRegistry.return_value
         registry.scan_deprecated_apis.return_value = _SCAN_EMPTY
         registry.run_v1_pipeline.return_value = _PIPELINE_OK
-        registry.fetch_dependency_names.return_value = {
+        registry.list_dependencies.return_value = {
             "status": "ok",
             "dependencies": [{"name": "requests", "version": None}],
         }
@@ -178,7 +178,7 @@ def test_changelog_and_rule_extraction_failures_are_visible():
          patch("app.agents.evidence_node.RulesExtractor") as MockExtractor:
         registry = MockRegistry.return_value
         registry.run_v1_pipeline.return_value = _PIPELINE_OK
-        registry.fetch_dependency_names.return_value = {
+        registry.list_dependencies.return_value = {
             "status": "ok",
             "dependencies": [{"name": "requests", "version": None}],
         }
@@ -206,7 +206,7 @@ def test_deprecated_scan_skipped_when_no_repo_path():
          patch("app.agents.evidence_node.RulesExtractor") as MockExtractor:
         registry = MockRegistry.return_value
         registry.run_v1_pipeline.return_value = _PIPELINE_OK
-        registry.fetch_dependency_names.return_value = _DEP_NAMES_OK
+        registry.list_dependencies.return_value = _DEP_NAMES_OK
         registry.fetch_dependency_release_notes.return_value = _NOTES_EMPTY
         registry.generate_migration_plan.return_value = _MIGRATION_OK
 
@@ -224,7 +224,7 @@ def test_deprecated_scan_runs_when_repo_path_provided():
          patch("app.agents.evidence_node.RulesExtractor") as MockExtractor:
         registry = MockRegistry.return_value
         registry.run_v1_pipeline.return_value = _PIPELINE_OK
-        registry.fetch_dependency_names.return_value = _DEP_NAMES_OK
+        registry.list_dependencies.return_value = _DEP_NAMES_OK
         registry.fetch_dependency_release_notes.return_value = _NOTES_EMPTY
         registry.scan_deprecated_apis.return_value = _SCAN_OK
         registry.generate_migration_plan.return_value = _MIGRATION_OK
@@ -243,7 +243,7 @@ def test_deprecated_scan_failure_recorded():
          patch("app.agents.evidence_node.RulesExtractor") as MockExtractor:
         registry = MockRegistry.return_value
         registry.run_v1_pipeline.return_value = _PIPELINE_OK
-        registry.fetch_dependency_names.return_value = _DEP_NAMES_OK
+        registry.list_dependencies.return_value = _DEP_NAMES_OK
         registry.fetch_dependency_release_notes.return_value = _NOTES_EMPTY
         registry.scan_deprecated_apis.return_value = {"status": "error", "error": "parse error"}
         registry.generate_migration_plan.return_value = _MIGRATION_OK
@@ -268,7 +268,7 @@ def test_llm_rules_passed_to_scan_deprecated_apis():
          patch("app.agents.evidence_node.RulesExtractor") as MockExtractor:
         registry = MockRegistry.return_value
         registry.run_v1_pipeline.return_value = _PIPELINE_OK
-        registry.fetch_dependency_names.return_value = {
+        registry.list_dependencies.return_value = {
             "status": "ok",
             "dependencies": [{"name": "requests", "version": None}],
         }
@@ -299,7 +299,7 @@ def test_no_llm_rules_does_not_use_static_stub():
          patch("app.agents.evidence_node.RulesExtractor") as MockExtractor:
         registry = MockRegistry.return_value
         registry.run_v1_pipeline.return_value = _PIPELINE_OK
-        registry.fetch_dependency_names.return_value = _DEP_NAMES_OK
+        registry.list_dependencies.return_value = _DEP_NAMES_OK
         registry.fetch_dependency_release_notes.return_value = _NOTES_EMPTY
         registry.scan_deprecated_apis.return_value = empty_scan_result
         registry.generate_migration_plan.return_value = _MIGRATION_OK
@@ -328,7 +328,7 @@ def test_agent_trace_updated():
          patch("app.agents.evidence_node.RulesExtractor") as MockExtractor:
         registry = MockRegistry.return_value
         registry.run_v1_pipeline.return_value = _PIPELINE_OK
-        registry.fetch_dependency_names.return_value = _DEP_NAMES_OK
+        registry.list_dependencies.return_value = _DEP_NAMES_OK
         registry.fetch_dependency_release_notes.return_value = _NOTES_EMPTY
         registry.generate_migration_plan.return_value = _MIGRATION_OK
 
@@ -347,7 +347,7 @@ def test_up_to_date_and_no_notes_do_not_count_as_migration_failures():
         registry = MockRegistry.return_value
         registry.scan_deprecated_apis.return_value = _SCAN_EMPTY
         registry.run_v1_pipeline.return_value = _PIPELINE_OK
-        registry.fetch_dependency_names.return_value = {
+        registry.list_dependencies.return_value = {
             "status": "ok",
             "dependencies": [
                 {"name": "requests", "version": "2.32.0"},
@@ -389,7 +389,7 @@ def test_migration_filter_updates_plan_and_provenance():
         registry = MockRegistry.return_value
         registry.scan_deprecated_apis.return_value = _SCAN_EMPTY
         registry.run_v1_pipeline.return_value = _PIPELINE_OK
-        registry.fetch_dependency_names.return_value = {
+        registry.list_dependencies.return_value = {
             "status": "ok",
             "dependencies": [{"name": "requests", "version": None}],
         }
@@ -462,7 +462,7 @@ def test_migration_filter_error_uses_fallback_plan_and_marks_migration_failure()
         registry = MockRegistry.return_value
         registry.scan_deprecated_apis.return_value = _SCAN_EMPTY
         registry.run_v1_pipeline.return_value = _PIPELINE_OK
-        registry.fetch_dependency_names.return_value = _DEP_NAMES_OK
+        registry.list_dependencies.return_value = _DEP_NAMES_OK
         registry.fetch_dependency_release_notes.return_value = _NOTES_EMPTY
         registry.generate_migration_plan.return_value = original_plan
         MockExtractor.return_value.build_rules_dict.return_value = {}

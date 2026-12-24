@@ -24,7 +24,7 @@ _PIPELINE_RESULT = {
 def _mock_registry():
     registry = MagicMock()
     registry.run_v1_pipeline.return_value = _PIPELINE_RESULT
-    registry.fetch_dependency_names.return_value = {"status": "ok", "dependencies": []}
+    registry.list_dependencies.return_value = {"status": "ok", "dependencies": []}
     registry.fetch_dependency_release_notes.return_value = {"status": "ok", "notes": ""}
     registry.scan_deprecated_apis.return_value = {"status": "ok", "findings": [], "summary": {}}
     registry.analyze_changelog.return_value = {"status": "ok", "breaking_changes": [], "deprecations": []}
