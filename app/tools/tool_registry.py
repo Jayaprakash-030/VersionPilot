@@ -94,7 +94,10 @@ class ToolRegistry:
         Returns:
             On success: run_id, health_score, risk_level, repo_metrics,
             dependency_metrics, security_metrics, breakdown, failed_steps,
-            data_completeness and confidence_score.
+            failed_reasons (the error message for each failed step),
+            permanent_failure (True when a retry cannot help, such as a
+            repository GitHub does not know), data_completeness and
+            confidence_score.
         """
         try:
             report = run_pipeline(repo_url=repo_url, config_path=config_path)
@@ -127,6 +130,8 @@ class ToolRegistry:
                     "security_score": report.breakdown.security_score,
                 },
                 "failed_steps": list(report.failed_steps),
+                "failed_reasons": dict(report.failed_reasons),
+                "permanent_failure": report.permanent_failure,
                 "data_completeness": report.data_completeness,
                 "confidence_score": report.confidence_score,
             }
@@ -195,14 +200,6 @@ class ToolRegistry:
             }
         except Exception as exc:
             return {"status": "error", "error": str(exc)}
-
-    def fetch_dependency_names(self, repo_url: str) -> dict[str, Any]:
-        """Old name for list_dependencies, kept until the evidence node switches to the new name.
-
-        The old name suggested it returned names only, but it returns names
-        and versions. Remove this once nothing calls it.
-        """
-        return self.list_dependencies(repo_url)
 
     # ------------------------------------------------------------------
     # Release notes fetcher

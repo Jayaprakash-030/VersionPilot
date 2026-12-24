@@ -59,6 +59,11 @@ class VersionPilotState(TypedDict):
         confidence_penalty: Total amount the recovery node has taken off the
             confidence score so far (0.2 per retry).
         failed_steps: Names of data-collection steps that failed.
+        failed_reasons: The error message for each failed V1 pipeline step,
+            keyed by step name.
+        permanent_failure: True when the V1 pipeline found a problem a retry
+            cannot fix (a bad GitHub URL, or a repository GitHub does not
+            know), so the graph skips recovery.
         telemetry: Run statistics: model name, time spent in each node, total
             time, LLM (large language model) tokens used and estimated cost.
         final_report: The finished report, written by the report node. It may
@@ -99,6 +104,8 @@ class VersionPilotState(TypedDict):
     confidence_score: float
     confidence_penalty: float
     failed_steps: list[str]
+    failed_reasons: dict[str, str]
+    permanent_failure: bool
 
     # telemetry
     telemetry: dict
@@ -152,6 +159,8 @@ def create_initial_state(
         confidence_score=0.0,
         confidence_penalty=0.0,
         failed_steps=[],
+        failed_reasons={},
+        permanent_failure=False,
         telemetry={
             "model": "",
             "node_timings_ms": {},

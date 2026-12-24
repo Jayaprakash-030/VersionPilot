@@ -53,7 +53,9 @@ def evidence_node(state: VersionPilotState) -> dict:
         A dict with repo_metrics, dependency_metrics, security_metrics,
         deprecated_findings, breaking_change_analysis, migration_plan,
         migration_analysis_completeness, migration_analysis_failed_steps,
-        provenance, failed_steps, agent_trace and telemetry.
+        provenance, failed_steps, failed_reasons, permanent_failure (True
+        when the V1 pipeline says a retry cannot help), agent_trace and
+        telemetry.
     """
     registry = ToolRegistry()
     extractor = RulesExtractor()  # handles LLM unavailability internally
@@ -104,6 +106,8 @@ def evidence_node(state: VersionPilotState) -> dict:
     for step in pipeline_result.get("failed_steps", []):
         if step not in failed_steps:
             failed_steps.append(step)
+    failed_reasons: dict[str, str] = dict(pipeline_result.get("failed_reasons") or {})
+    permanent_failure = bool(pipeline_result.get("permanent_failure", False))
 
     # ------------------------------------------------------------------
     # Step 2: Fetch dependency names for per-dependency release notes
@@ -341,6 +345,8 @@ def evidence_node(state: VersionPilotState) -> dict:
         "migration_analysis_failed_steps": migration_failed_steps,
         "provenance": provenance,
         "failed_steps": failed_steps,
+        "failed_reasons": failed_reasons,
+        "permanent_failure": permanent_failure,
         "agent_trace": trace,
         "telemetry": telemetry,
     }

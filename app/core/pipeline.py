@@ -15,7 +15,12 @@ import hashlib
 
 from .dependency_freshness import DependencyFreshnessError, count_outdated_dependencies
 from .dependency_parser import DependencyParserError, fetch_dependencies
-from .github_client import GitHubClientError, fetch_repo_metrics, parse_repo_url
+from .github_client import (
+    GitHubClientError,
+    GitHubRepoNotFoundError,
+    fetch_repo_metrics,
+    parse_repo_url,
+)
 from .models import DependencyMetrics, HealthReport, RepoMetrics, SecurityMetrics
 from .risk_scoring import (
     compute_health_score,
@@ -175,6 +180,7 @@ def _invalid_url_report(repo_url: str, config, reason: str) -> HealthReport:
     Nothing is fetched. The GitHub and dependency steps are recorded as failed
     with the URL problem as the reason, every metric is zero, and the risk
     level comes from determine_risk_level like any other run with failures.
+    The report is marked as a permanent failure, since the URL stays wrong.
     """
     failed_steps = ["github_data_collector", "dependency_parser"]
     failed_reasons = {step: reason for step in failed_steps}
@@ -209,6 +215,7 @@ def _invalid_url_report(repo_url: str, config, reason: str) -> HealthReport:
         failed_reasons=failed_reasons,
         data_completeness=data_completeness,
         confidence_score=confidence_score,
+        permanent_failure=True,
     )
 
 
@@ -234,7 +241,9 @@ def run_pipeline(
 
     A URL that is not a GitHub repository link is also recorded as a failure
     (for the GitHub and dependency steps, with no network calls) instead of
-    raising, so the caller always gets a report back.
+    raising, so the caller always gets a report back. That case, and GitHub
+    saying the repository does not exist, set ``permanent_failure`` so callers
+    know a retry will not help.
 
     Raises:
         ValueError or FileNotFoundError: If the scoring config cannot be loaded.
@@ -242,6 +251,7 @@ def run_pipeline(
     config = load_scoring_config(config_path)
     failed_steps = []
     failed_reasons: dict[str, str] = {}
+    permanent_failure = False
 
     try:
         parse_repo_url(repo_url)
@@ -251,6 +261,8 @@ def run_pipeline(
     try:
         repo_metrics = fetch_repo_metrics(repo_url)
     except GitHubClientError as exc:
+        # A missing repo stays missing, so a retry would only repeat the 404
+        permanent_failure = isinstance(exc, GitHubRepoNotFoundError)
         failed_steps.append("github_data_collector")
         failed_reasons["github_data_collector"] = str(exc)
         repo_metrics = RepoMetrics(
@@ -321,4 +333,5 @@ def run_pipeline(
         failed_reasons=failed_reasons,
         data_completeness=data_completeness,
         confidence_score=confidence_score,
+        permanent_failure=permanent_failure,
     )

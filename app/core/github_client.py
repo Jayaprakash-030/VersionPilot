@@ -26,6 +26,18 @@ class GitHubClientError(Exception):
     pass
 
 
+REPO_NOT_FOUND_MESSAGE = "Repository not found on GitHub"
+
+
+class GitHubInvalidURLError(GitHubClientError):
+    """Raised when the repo URL is not a github.com link with an owner and a repo name.
+
+    It is a GitHubClientError, so code that catches that still works. Trying
+    again never helps, so the pipeline records it as a permanent failure.
+    """
+    pass
+
+
 class GitHubRepoNotFoundError(GitHubClientError):
     """Raised when GitHub answers 404 for the repository: it does not exist or is private.
 
@@ -55,15 +67,15 @@ def parse_repo_url(repo_url: str) -> RepoRef:
     is not removed.
 
     Raises:
-        GitHubClientError: If the URL is not a github.com URL or lacks an owner and repo.
+        GitHubInvalidURLError: If the URL is not a github.com URL or lacks an owner and repo.
     """
     parsed = urlparse(repo_url.strip())
     if parsed.scheme not in {"http", "https"} or parsed.netloc != "github.com":
-        raise GitHubClientError("Repo URL must be a GitHub URL like https://github.com/owner/repo")
+        raise GitHubInvalidURLError("Repo URL must be a GitHub URL like https://github.com/owner/repo")
 
     parts = [p for p in parsed.path.strip("/").split("/") if p]
     if len(parts) < 2:
-        raise GitHubClientError("Repo URL must include owner and repo")
+        raise GitHubInvalidURLError("Repo URL must include owner and repo")
 
     return RepoRef(owner=parts[0], repo=parts[1])
 
@@ -177,7 +189,7 @@ def fetch_repo_metrics(repo_url: str, timeout_seconds: int = 8) -> RepoMetrics:
     except HTTPError as exc:
         if exc.code == 404:
             raise GitHubRepoNotFoundError(
-                f"Repository not found on GitHub: {ref.owner}/{ref.repo}"
+                f"{REPO_NOT_FOUND_MESSAGE}: {ref.owner}/{ref.repo}"
             ) from exc
         raise GitHubClientError(f"Failed to fetch repo metadata: {exc}") from exc
     except (RetryError, URLError, TimeoutError) as exc:

@@ -28,19 +28,23 @@ MAX_RETRIES = 2
 
 
 def should_retry_or_report(state: VersionPilotState) -> str:
-    """Choose the step after the critic: "report" if it passed or the retries are used up, else "recovery".
+    """Choose the step after the critic: "report" if it passed, the retries are used up or a retry cannot help, else "recovery".
 
     This is the graph's only branch point. Because the limit is
     retry_count >= MAX_RETRIES, the recovery loop can run at most twice
     before the report is written anyway (marked unverified if the critic
-    never passed).
+    never passed). When the evidence node set permanent_failure (a bad
+    GitHub URL, or a repository GitHub does not know), collecting the data
+    again would give the same answer, so the report is written straight away.
 
-    Reads state keys: critic_passed, retry_count.
+    Reads state keys: critic_passed, retry_count, permanent_failure.
 
     Returns:
         The name of the next node, "report" or "recovery".
     """
     if state.get("critic_passed"):
+        return "report"
+    if state.get("permanent_failure"):
         return "report"
     if state.get("retry_count", 0) >= MAX_RETRIES:
         return "report"

@@ -117,6 +117,9 @@ class HealthReport:
         failed_reasons: Error message for each failed step, keyed by step name.
         data_completeness: Share of evidence collected, from 0.0 to 1.0.
         confidence_score: How much to trust the result, from 0.0 to 1.0.
+        permanent_failure: True when running again cannot help, because the
+            URL is not a GitHub repository link or GitHub says the repository
+            does not exist (or is private).
     """
     run_id: str
     repo_url: str
@@ -131,6 +134,7 @@ class HealthReport:
     failed_reasons: Dict[str, str]
     data_completeness: float
     confidence_score: float
+    permanent_failure: bool = False
 
     def to_dict(self) -> Dict[str, Any]:
         """Turn this report, nested records included, into a plain dictionary for JSON output."""

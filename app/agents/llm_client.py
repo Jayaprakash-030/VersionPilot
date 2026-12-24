@@ -36,10 +36,7 @@ load_dotenv()
 
 from langsmith import traceable
 
-try:
-    from app.core.http import USER_AGENT
-except ImportError:  # app/core/http.py is not on every branch yet
-    USER_AGENT = "VersionPilot"
+from app.core.http import USER_AGENT
 
 
 SUPPORTED_PROVIDERS = ("openai", "anthropic")

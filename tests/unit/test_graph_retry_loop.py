@@ -156,3 +156,26 @@ class TestRecoveryRefetchesEvidence:
         assert recovery["previous_failed_steps"] == ["vulnerability_scanner"]
         v1_entries = [p for p in result["provenance"] if p["source"] == "v1_pipeline"]
         assert len(v1_entries) == 1
+
+
+class TestNoRetryOnPermanentFailure:
+    def test_repo_not_found_skips_recovery(self):
+        registry = _mock_registry()
+        registry.run_v1_pipeline.return_value = {
+            **_PIPELINE_RESULT,
+            "failed_steps": ["github_data_collector"],
+            "failed_reasons": {"github_data_collector": "Repository not found on GitHub: example/repo"},
+            "permanent_failure": True,
+        }
+        with (
+            patch("app.agents.evidence_node.ToolRegistry", return_value=registry),
+            patch("app.agents.graph.critic_node", _make_critic(fail_times=99)),
+        ):
+            graph = build_graph()
+            result = graph.invoke(_initial_state())
+
+        nodes = [e["node"] for e in result["agent_trace"]]
+        assert "recovery" not in nodes
+        assert result["retry_count"] == 0
+        assert registry.run_v1_pipeline.call_count == 1
+        assert result["final_report"]

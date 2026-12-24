@@ -158,6 +158,33 @@ class TestPipelineInvalidUrl(unittest.TestCase):
         self.assertIn("GitHub URL", report.failed_reasons["github_data_collector"])
         self.assertEqual(report.risk_level, "Unknown")
         self.assertEqual(report.repo_url, "https://gitlab.com/org/repo")
+        self.assertTrue(report.permanent_failure)
+
+
+class TestPipelinePermanentFailure(unittest.TestCase):
+    def _run(self, repo_error):
+        from app.core.models import SecurityMetrics
+
+        with patch("app.core.pipeline.fetch_repo_metrics", side_effect=repo_error), \
+             patch("app.core.pipeline.fetch_dependencies", return_value=[]), \
+             patch("app.core.pipeline.count_outdated_dependencies", return_value=0), \
+             patch("app.core.pipeline.fetch_security_metrics",
+                   return_value=SecurityMetrics(0, 0, 0, 0)):
+            return run_pipeline("https://github.com/test/repo", config_path=str(_CONFIG_PATH))
+
+    def test_repo_not_found_is_permanent(self) -> None:
+        from app.core.github_client import GitHubRepoNotFoundError
+
+        report = self._run(GitHubRepoNotFoundError("Repository not found on GitHub: test/repo"))
+        self.assertTrue(report.permanent_failure)
+        self.assertIn("not found", report.failed_reasons["github_data_collector"])
+
+    def test_other_github_failure_can_be_retried(self) -> None:
+        from app.core.github_client import GitHubClientError
+
+        report = self._run(GitHubClientError("Failed to fetch repo metadata: timed out"))
+        self.assertIn("github_data_collector", report.failed_steps)
+        self.assertFalse(report.permanent_failure)
 
 
 if __name__ == "__main__":

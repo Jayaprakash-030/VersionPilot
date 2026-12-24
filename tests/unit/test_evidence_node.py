@@ -149,6 +149,30 @@ def test_v1_pipeline_failed_steps_merged():
     assert "github_data_collector" in result["failed_steps"]
 
 
+def test_permanent_failure_and_reasons_carried_into_state():
+    """A repo GitHub does not know is passed on as permanent, with its reason."""
+    pipeline_not_found = {
+        **_PIPELINE_OK,
+        "failed_steps": ["github_data_collector"],
+        "failed_reasons": {"github_data_collector": "Repository not found on GitHub: example/repo"},
+        "permanent_failure": True,
+    }
+    with patch("app.agents.evidence_node.ToolRegistry") as MockRegistry, \
+         patch("app.agents.evidence_node.RulesExtractor") as MockExtractor:
+        registry = MockRegistry.return_value
+        registry.run_v1_pipeline.return_value = pipeline_not_found
+        registry.list_dependencies.return_value = _DEP_NAMES_OK
+        registry.fetch_dependency_release_notes.return_value = _NOTES_EMPTY
+        registry.generate_migration_plan.return_value = _MIGRATION_OK
+
+        MockExtractor.return_value.build_rules_dict.return_value = {}
+
+        result = evidence_node(_base_state())
+
+    assert result["permanent_failure"] is True
+    assert "not found" in result["failed_reasons"]["github_data_collector"]
+
+
 def test_release_notes_failure_reduces_only_migration_completeness():
     with patch("app.agents.evidence_node.ToolRegistry") as MockRegistry, \
          patch("app.agents.evidence_node.RulesExtractor"):
