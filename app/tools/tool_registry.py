@@ -7,9 +7,9 @@ dict with "status" "ok" or "error". Its main user is app/agents/evidence_node.py
 """
 from __future__ import annotations
 
+import shutil
 import subprocess
 import tempfile
-from datetime import datetime, timezone
 from typing import Any
 
 from app.analysis.changelog_analyzer import ChangelogAnalyzer
@@ -23,11 +23,6 @@ from app.analysis.release_notes_fetcher import (
 from app.analysis.release_notes_fetcher import (
     fetch_dependency_release_notes as _fetch_dep_release_notes,
 )
-
-
-def _now_iso() -> str:
-    """Return the current UTC time as an ISO-8601 timestamp string."""
-    return datetime.now(timezone.utc).isoformat()
 
 
 class ToolRegistry:
@@ -57,9 +52,11 @@ class ToolRegistry:
 
         Returns ``{"status": "ok", "repo_path": "<tmp_dir>"}`` on success,
         or ``{"status": "error", "error": "<message>"}`` on failure.
-        The caller is responsible for deleting the temp directory; the
-        evidence node does this after the deprecated API scan.
+        On success the caller is responsible for deleting the temp directory;
+        the evidence node does this after the deprecated API scan. On failure
+        the temp directory is deleted here, so nothing is left behind.
         """
+        tmp_dir: str | None = None
         try:
             tmp_dir = tempfile.mkdtemp(prefix="versionpilot-")
             result = subprocess.run(
@@ -69,9 +66,12 @@ class ToolRegistry:
                 timeout=120,
             )
             if result.returncode != 0:
+                shutil.rmtree(tmp_dir, ignore_errors=True)
                 return {"status": "error", "error": result.stderr.strip()}
             return {"status": "ok", "repo_path": tmp_dir}
         except Exception as exc:
+            if tmp_dir:
+                shutil.rmtree(tmp_dir, ignore_errors=True)
             return {"status": "error", "error": str(exc)}
 
     # ------------------------------------------------------------------
@@ -174,7 +174,7 @@ class ToolRegistry:
     # Dependency name list (needed for per-dependency release notes)
     # ------------------------------------------------------------------
 
-    def fetch_dependency_names(self, repo_url: str) -> dict[str, Any]:
+    def list_dependencies(self, repo_url: str) -> dict[str, Any]:
         """Return the dependencies parsed from the repo's files, each with its name and version.
 
         Uses dependency_parser.fetch_dependencies, which downloads the repo's
@@ -195,6 +195,14 @@ class ToolRegistry:
             }
         except Exception as exc:
             return {"status": "error", "error": str(exc)}
+
+    def fetch_dependency_names(self, repo_url: str) -> dict[str, Any]:
+        """Old name for list_dependencies, kept until the evidence node switches to the new name.
+
+        The old name suggested it returned names only, but it returns names
+        and versions. Remove this once nothing calls it.
+        """
+        return self.list_dependencies(repo_url)
 
     # ------------------------------------------------------------------
     # Release notes fetcher

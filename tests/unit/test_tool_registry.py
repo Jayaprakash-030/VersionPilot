@@ -6,6 +6,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from app.tools.tool_registry import ToolRegistry
+from app.tools import tool_registry as tool_registry_module
 
 
 # ---------------------------------------------------------------------------
@@ -324,3 +325,26 @@ class TestGenerateMigrationPlan:
 
         assert result["status"] == "error"
         assert "planner crashed" in result["error"]
+
+
+class TestListDependencies:
+    def test_returns_names_and_versions(self):
+        from app.core.models import DependencySpec
+        specs = [DependencySpec(name="requests", version="2.31.0"), DependencySpec(name="rich", version=None)]
+        with patch("app.tools.tool_registry.fetch_dependencies", return_value=specs):
+            result = ToolRegistry().list_dependencies("https://github.com/org/repo")
+        assert result == {
+            "status": "ok",
+            "dependencies": [
+                {"name": "requests", "version": "2.31.0"},
+                {"name": "rich", "version": None},
+            ],
+        }
+
+    def test_old_name_still_works(self):
+        with patch("app.tools.tool_registry.fetch_dependencies", return_value=[]):
+            result = ToolRegistry().fetch_dependency_names("https://github.com/org/repo")
+        assert result == {"status": "ok", "dependencies": []}
+
+    def test_unused_timestamp_helper_is_gone(self):
+        assert not hasattr(tool_registry_module, "_now_iso")

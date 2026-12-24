@@ -11,6 +11,7 @@ from app.agents.state import create_initial_state
 from app.tools.tool_registry import ToolRegistry
 
 
+
 # ---------------------------------------------------------------------------
 # ToolRegistry.clone_repo
 # ---------------------------------------------------------------------------
@@ -131,3 +132,34 @@ class TestEvidenceNodeAutoClone:
         registry = _noop_registry()
         _, _, mock_rmtree = self._run(state, registry)
         mock_rmtree.assert_not_called()
+
+
+class TestCloneRepoCleanup:
+    def test_failed_clone_removes_temp_folder(self, tmp_path):
+        target = tmp_path / "versionpilot-clone"
+        target.mkdir()
+        failed = CompletedProcess(args=[], returncode=128, stdout="", stderr="fatal: not found")
+        with patch("app.tools.tool_registry.tempfile.mkdtemp", return_value=str(target)), \
+             patch("app.tools.tool_registry.subprocess.run", return_value=failed):
+            result = ToolRegistry().clone_repo("https://github.com/org/missing")
+        assert result["status"] == "error"
+        assert not target.exists()
+
+    def test_clone_exception_removes_temp_folder(self, tmp_path):
+        target = tmp_path / "versionpilot-clone"
+        target.mkdir()
+        with patch("app.tools.tool_registry.tempfile.mkdtemp", return_value=str(target)), \
+             patch("app.tools.tool_registry.subprocess.run", side_effect=TimeoutError("timed out")):
+            result = ToolRegistry().clone_repo("https://github.com/org/repo")
+        assert result["status"] == "error"
+        assert not target.exists()
+
+    def test_successful_clone_keeps_folder(self, tmp_path):
+        target = tmp_path / "versionpilot-clone"
+        target.mkdir()
+        ok = CompletedProcess(args=[], returncode=0, stdout="", stderr="")
+        with patch("app.tools.tool_registry.tempfile.mkdtemp", return_value=str(target)), \
+             patch("app.tools.tool_registry.subprocess.run", return_value=ok):
+            result = ToolRegistry().clone_repo("https://github.com/org/repo")
+        assert result["repo_path"] == str(target)
+        assert target.exists()
