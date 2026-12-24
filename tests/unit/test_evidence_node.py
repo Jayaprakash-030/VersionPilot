@@ -504,3 +504,35 @@ def test_migration_filter_error_uses_fallback_plan_and_marks_migration_failure()
 
     assert result["migration_plan"]["steps"] == original_plan["steps"]
     assert "migration_filter" in result["migration_analysis_failed_steps"]
+
+
+def test_rules_extraction_crash_only_costs_that_package():
+    """A malformed LLM reply that makes the extractor raise is recorded and the run goes on."""
+    with patch("app.agents.evidence_node.ToolRegistry") as MockRegistry, \
+         patch("app.agents.evidence_node.RulesExtractor") as MockExtractor, \
+         patch("app.agents.evidence_node.shutil.rmtree"):
+        registry = MockRegistry.return_value
+        registry.run_v1_pipeline.return_value = _PIPELINE_OK
+        registry.list_dependencies.return_value = _DEP_NAMES_OK
+        registry.fetch_dependency_release_notes.return_value = _NOTES_OK
+        registry.analyze_changelog.return_value = _CHANGELOG_OK
+        registry.clone_repo.return_value = {"status": "ok", "repo_path": "/tmp/x"}
+        registry.scan_deprecated_apis.return_value = {
+            **_SCAN_EMPTY, "skipped_files": ["/tmp/x/deep.py"],
+        }
+        registry.generate_migration_plan.return_value = _MIGRATION_OK
+        MockExtractor.return_value.build_rules_dict.side_effect = [
+            TypeError("unhashable type: 'list'"),
+            {"flask": {"deprecated_symbols": {"flask.ext": {"severity": "high"}}}},
+        ]
+
+        result = evidence_node(_base_state())
+
+    extraction = [p for p in result["provenance"] if p["source"].startswith("rules_extraction:")]
+    assert extraction[0]["status"] == "error"
+    assert "unhashable" in extraction[0]["error"]
+    assert extraction[1]["status"] != "error"
+    rules = registry.scan_deprecated_apis.call_args.kwargs["rules"]
+    assert "flask" in rules
+    scan = next(p for p in result["provenance"] if p["source"] == "deprecated_api_scan")
+    assert scan["skipped_files"] == ["/tmp/x/deep.py"]

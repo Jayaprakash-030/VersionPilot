@@ -79,27 +79,50 @@ class RulesExtractor:
     def build_rules_dict(self, package_name: str, notes_text: str) -> dict:
         """Return a rules dict in the scanner rules schema for one package.
 
-        Calls extract_rules, keeps only items that have a "symbol", and fills
-        missing fields (replacement "", severity "medium", note ""). If a
-        symbol appears twice, the last one wins.
+        Calls extract_rules and keeps only well-formed items: a dict whose
+        "symbol" is a non-empty string (spaces trimmed). Anything else, such
+        as a bare string, a number or a list in place of the symbol, is
+        dropped, because one bad rule would break the code scan for every
+        package. Severity is kept only when it is "high", "medium" or "low"
+        (any other value becomes "medium"), and replacement and note become
+        "" unless they are strings. If a symbol appears twice, the last one
+        wins.
 
         Returns:
             {package_name: {"deprecated_symbols": {symbol: {replacement,
             severity, note}}}}, the shape DeprecatedAPIScanner expects, or {}
-            when nothing was found.
+            when nothing usable was found.
         """
         rules = self.extract_rules(package_name, notes_text)
         if not rules:
             return {}
-        deprecated_symbols = {
-            r["symbol"]: {
-                "replacement": r.get("replacement", ""),
-                "severity": r.get("severity", "medium"),
-                "note": r.get("note", ""),
-            }
-            for r in rules
-            if "symbol" in r
-        }
+        deprecated_symbols: dict[str, dict] = {}
+        for rule in rules:
+            clean = _clean_rule(rule)
+            if clean is not None:
+                symbol, metadata = clean
+                deprecated_symbols[symbol] = metadata
         if not deprecated_symbols:
             return {}
         return {package_name: {"deprecated_symbols": deprecated_symbols}}
+
+
+_SEVERITIES = ("high", "medium", "low")
+
+
+def _clean_rule(rule: object) -> tuple[str, dict] | None:
+    """Turn one LLM rule into (symbol, metadata), or None when it is not usable."""
+    if not isinstance(rule, dict):
+        return None
+    symbol = rule.get("symbol")
+    if not isinstance(symbol, str) or not symbol.strip():
+        return None
+    severity = rule.get("severity")
+    severity = severity.strip().lower() if isinstance(severity, str) else ""
+    replacement = rule.get("replacement")
+    note = rule.get("note")
+    return symbol.strip(), {
+        "replacement": replacement if isinstance(replacement, str) else "",
+        "severity": severity if severity in _SEVERITIES else "medium",
+        "note": note if isinstance(note, str) else "",
+    }
