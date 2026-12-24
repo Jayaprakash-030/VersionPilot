@@ -1,7 +1,12 @@
 """Read dependency files from a project folder on the local machine.
 
-Everything here only reads files. Nothing in a scanned project is created,
-changed or deleted.
+This is the local-folder counterpart of dependency_parser.fetch_dependencies:
+instead of downloading files from GitHub, it walks a folder on disk, finds
+requirements.txt and pyproject.toml files and merges their dependencies.
+Used by app/local_scan.py and the MCP server. Everything here only reads
+files; nothing in a scanned project is created, changed or deleted.
+Main entry points: read_local_dependencies, find_dependency_files and
+resolve_project_path.
 """
 
 from __future__ import annotations
@@ -22,11 +27,18 @@ from .models import DependencySpec
 
 
 class ProjectPathError(DependencyParserError):
-    """Raised when the project path does not exist or is not a folder."""
+    """Raised when the project path does not exist or is not a folder.
+
+    A kind of DependencyParserError, so code that catches parser errors also
+    catches this.
+    """
 
 
 class NoDependencyFilesError(DependencyParserError):
-    """Raised when a project folder has no supported dependency file."""
+    """Raised when a project folder has no requirements.txt or pyproject.toml anywhere inside it.
+
+    A kind of DependencyParserError.
+    """
 
 
 # Folders that hold installed packages, build output or tool caches, not the
@@ -46,7 +58,17 @@ SKIPPED_DIR_NAMES = frozenset(
 
 @dataclass(frozen=True)
 class LocalDependencies:
-    """Dependencies read from one local project folder."""
+    """Everything read from one local project folder.
+
+    Attributes:
+        project_path: The absolute path of the folder that was scanned.
+        dependency_files: Paths (relative to the folder, with "/") of the
+            files that were read successfully.
+        dependencies: The merged, de-duplicated dependency list; when two
+            files name the same package, the first file read wins.
+        errors: One message for each file that was found but could not be
+            read or parsed.
+    """
 
     project_path: str
     dependency_files: list[str]
@@ -55,7 +77,13 @@ class LocalDependencies:
 
 
 def _is_skipped_dir(path: Path) -> bool:
-    """Return True for hidden, cache, build and virtual-environment folders."""
+    """Return True for folders the search should not enter.
+
+    These are hidden folders (name starts with "."), names in
+    SKIPPED_DIR_NAMES, "*.egg-info" packaging folders, and any folder that
+    holds a pyvenv.cfg file (a Python virtual environment, an isolated
+    install of packages, whatever its name).
+    """
     name = path.name
     if name.startswith("."):
         return True
@@ -66,7 +94,14 @@ def _is_skipped_dir(path: Path) -> bool:
 
 
 def resolve_project_path(project_path: str | os.PathLike[str] = ".") -> Path:
-    """Resolve a project path to an absolute folder, or raise ProjectPathError."""
+    """Turn a user-given project path into an absolute folder path and check it exists.
+
+    An empty or blank path means the current folder, and "~" is expanded to
+    the home folder.
+
+    Raises:
+        ProjectPathError: If the path does not exist or is not a folder.
+    """
     raw = str(project_path) if str(project_path).strip() else "."
     path = Path(raw).expanduser().resolve()
     if not path.exists():
@@ -77,11 +112,22 @@ def resolve_project_path(project_path: str | os.PathLike[str] = ".") -> Path:
 
 
 def find_dependency_files(project_path: str | os.PathLike[str] = ".") -> list[Path]:
-    """Find requirements.txt and pyproject.toml files under a project folder.
+    """Find requirements.txt and pyproject.toml files in a project folder and its subfolders.
 
-    Files in the top folder come first, then subfolders in sorted order.
-    Hidden folders, virtual environments, caches and build output are skipped,
-    symlinked folders are not followed, and at most MAX_MANIFEST_FILES are returned.
+    Results are ordered by depth (files in the top folder first), then by
+    path. Hidden folders, virtual environments, caches and build output are
+    skipped, symlinked folders are not followed, and at most
+    MAX_MANIFEST_FILES (20) are returned, so the deepest files are dropped
+    first when there are too many.
+
+    Args:
+        project_path: The folder to search; defaults to the current folder.
+
+    Returns:
+        Absolute paths of the dependency files found.
+
+    Raises:
+        ProjectPathError: If the folder does not exist.
     """
     root = resolve_project_path(project_path)
     found: list[Path] = []
@@ -102,7 +148,15 @@ def find_dependency_files(project_path: str | os.PathLike[str] = ".") -> list[Pa
 
 
 def _parse_dependency_file(path: Path) -> list[DependencySpec]:
-    """Parse one dependency file by its file name."""
+    """Read one dependency file and parse it with the parser that matches its name.
+
+    An empty pyproject.toml gives an empty list; any other file name also
+    gives an empty list.
+
+    Raises:
+        DependencyParserError: If a pyproject.toml is not valid TOML.
+        OSError, UnicodeDecodeError: If the file cannot be read as UTF-8 text.
+    """
     text = path.read_text(encoding="utf-8")
     if path.name == "requirements.txt":
         return parse_requirements_specs(text)
@@ -114,9 +168,21 @@ def _parse_dependency_file(path: Path) -> list[DependencySpec]:
 def read_local_dependencies(project_path: str | os.PathLike[str] = ".") -> LocalDependencies:
     """Read and merge dependencies from every dependency file in a project folder.
 
-    Raises ProjectPathError for a missing path, NoDependencyFilesError when no
-    requirements.txt or pyproject.toml is found, and DependencyParserError when
-    files were found but none of them could be read.
+    This is the main entry point of this file. It finds the files with
+    find_dependency_files, parses each one, and merges the results with
+    dependency_parser._merge_dependency_specs. A file that fails is recorded
+    in ``errors`` and the rest still count.
+
+    Args:
+        project_path: The folder to scan; defaults to the current folder.
+
+    Returns:
+        A LocalDependencies record.
+
+    Raises:
+        ProjectPathError: If the path is missing or not a folder.
+        NoDependencyFilesError: If no requirements.txt or pyproject.toml is found.
+        DependencyParserError: If files were found but none of them could be read.
     """
     root = resolve_project_path(project_path)
     files = find_dependency_files(root)

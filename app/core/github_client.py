@@ -1,3 +1,12 @@
+"""Read activity numbers about a GitHub repository from the GitHub REST API.
+
+Used by the V1 health pipeline (pipeline.run_pipeline) to build the activity
+score: stars, forks, days since the last push and last release, and issue
+counts. Requests here are unauthenticated (no GITHUB_TOKEN), so they share
+GitHub's low anonymous rate limit. Main entry points: fetch_repo_metrics and
+parse_repo_url (also used by dependency_parser).
+"""
+
 from __future__ import annotations
 
 import json
@@ -12,19 +21,32 @@ from .retry import RetryError, run_with_retry
 
 
 class GitHubClientError(Exception):
-    """Raised when GitHub API access or URL parsing fails."""
+    """Raised when the repo URL is not a valid GitHub URL or the main GitHub request fails."""
     pass
 
 
 @dataclass(frozen=True)
 class RepoRef:
-    """Owner and repository name parsed from a GitHub URL."""
+    """The owner and repository name taken from a GitHub URL.
+
+    Attributes:
+        owner: The user or organization, for example "psf".
+        repo: The repository name, for example "requests".
+    """
     owner: str
     repo: str
 
 
 def parse_repo_url(repo_url: str) -> RepoRef:
-    """Parse a GitHub HTTPS URL into an owner/repo reference."""
+    """Split a GitHub URL such as https://github.com/owner/repo into owner and repo.
+
+    Only http or https URLs on exactly "github.com" are accepted. Extra path
+    parts after the repo name (like /tree/main) are ignored. A trailing ".git"
+    is not removed.
+
+    Raises:
+        GitHubClientError: If the URL is not a github.com URL or lacks an owner and repo.
+    """
     parsed = urlparse(repo_url.strip())
     if parsed.scheme not in {"http", "https"} or parsed.netloc != "github.com":
         raise GitHubClientError("Repo URL must be a GitHub URL like https://github.com/owner/repo")
@@ -38,7 +60,7 @@ def parse_repo_url(repo_url: str) -> RepoRef:
 
 def _days_since(iso_timestamp: str) -> int:
     # GitHub returns UTC timestamp like 2026-03-10T12:34:56Z.
-    """Return whole days elapsed since an ISO UTC timestamp."""
+    """Return how many whole days have passed since a GitHub UTC timestamp (never negative)."""
     pushed_at = datetime.strptime(iso_timestamp, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
     now = datetime.now(timezone.utc)
     delta = now - pushed_at
@@ -46,7 +68,13 @@ def _days_since(iso_timestamp: str) -> int:
 
 
 def _fetch_last_release_days(ref: RepoRef, timeout_seconds: int) -> int | None:
-    """Return days since the latest GitHub release, or None if unavailable."""
+    """Return days since the repo's latest GitHub release, or None if there is none.
+
+    Any failure (no releases, network error, rate limit) also gives None, so a
+    missing release never stops the run. Both branches of the HTTPError
+    handler return None, and in normal use run_with_retry turns HTTP errors
+    into RetryError anyway.
+    """
     release_url = f"https://api.github.com/repos/{ref.owner}/{ref.repo}/releases/latest"
     release_request = Request(
         release_url,
@@ -57,6 +85,7 @@ def _fetch_last_release_days(ref: RepoRef, timeout_seconds: int) -> int | None:
     )
 
     def _operation() -> dict:
+        """Send the latest-release request once and return the decoded JSON reply."""
         with urlopen(release_request, timeout=timeout_seconds) as response:
             return json.loads(response.read().decode("utf-8"))
 
@@ -76,7 +105,7 @@ def _fetch_last_release_days(ref: RepoRef, timeout_seconds: int) -> int | None:
 
 
 def _fetch_closed_issues_count(ref: RepoRef, timeout_seconds: int) -> int | None:
-    """Return the closed issue count for a repo via GitHub search, or None on failure."""
+    """Return how many closed issues the repo has, using GitHub issue search, or None on any failure."""
     search_url = (
         "https://api.github.com/search/issues"
         f"?q=repo:{ref.owner}/{ref.repo}+is:issue+is:closed&per_page=1"
@@ -90,6 +119,7 @@ def _fetch_closed_issues_count(ref: RepoRef, timeout_seconds: int) -> int | None
     )
 
     def _operation() -> dict:
+        """Send the issue-search request once and return the decoded JSON reply."""
         with urlopen(search_request, timeout=timeout_seconds) as response:
             return json.loads(response.read().decode("utf-8"))
 
@@ -105,7 +135,22 @@ def _fetch_closed_issues_count(ref: RepoRef, timeout_seconds: int) -> int | None
 
 
 def fetch_repo_metrics(repo_url: str, timeout_seconds: int = 8) -> RepoMetrics:
-    """Fetch repository activity metrics from the GitHub API."""
+    """Collect a repository's activity numbers from GitHub.
+
+    Makes three requests: the repo itself (required), its latest release and a
+    closed-issue search (both optional; failures become None or 0).
+
+    Args:
+        repo_url: A GitHub URL like https://github.com/owner/repo.
+        timeout_seconds: How long to wait on each request try.
+
+    Returns:
+        A filled-in RepoMetrics record.
+
+    Raises:
+        GitHubClientError: If the URL is invalid, the main repo request fails,
+            or GitHub's reply has no last-push time.
+    """
     ref = parse_repo_url(repo_url)
     api_url = f"https://api.github.com/repos/{ref.owner}/{ref.repo}"
 
@@ -118,6 +163,7 @@ def fetch_repo_metrics(repo_url: str, timeout_seconds: int = 8) -> RepoMetrics:
     )
 
     def _operation() -> dict:
+        """Send the repo-details request once and return the decoded JSON reply."""
         with urlopen(request, timeout=timeout_seconds) as response:
             return json.loads(response.read().decode("utf-8"))
 

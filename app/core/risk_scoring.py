@@ -1,3 +1,12 @@
+"""Load the scoring settings and turn component scores into a health score and risk label.
+
+The settings live in a small YAML file (config/scoring_v1.yaml): a version
+name, the weights for the activity, dependency and security scores, and which
+version gaps count as "outdated". Used by the V1 pipeline, the local-folder
+scan and the scoring agent node. Main entry points: load_scoring_config,
+compute_health_score and risk_level_from_score.
+"""
+
 from __future__ import annotations
 
 import ast
@@ -10,14 +19,33 @@ from .models import ScoreBreakdown
 
 @dataclass(frozen=True)
 class ScoringConfig:
-    """Versioned scoring weights and freshness gap policy."""
+    """The scoring settings read from the YAML config file.
+
+    Attributes:
+        version: Name of this config, for example "scoring_v1"; stored in reports.
+        weights: How much each component counts, keyed "activity",
+            "dependency" and "security"; the three must add up to 1.0.
+        include_gap_levels: Which version gaps make a dependency "outdated",
+            any of "major", "minor" and "patch" (default: only "major").
+    """
     version: str
     weights: Dict[str, float]
     include_gap_levels: FrozenSet[str]
 
 
 def _parse_simple_yaml(path: Path) -> ScoringConfig:
-    """Parse a minimal scoring YAML file into a ScoringConfig."""
+    """Read the scoring YAML file line by line and check it is valid.
+
+    This is a tiny hand-written reader, not a full YAML parser. It understands
+    only a top-level ``version:`` line, a ``weights:`` block with two-space
+    indented ``name: number`` lines, and a ``freshness_policy:`` block whose
+    ``include_gap_levels`` is a one-line list like ["major", "minor"].
+
+    Raises:
+        ValueError: If the version is missing, the weights are not exactly
+            activity, dependency and security, they do not add up to 1.0, or
+            the gap levels are not a list drawn from major, minor and patch.
+    """
     version = ""
     weights: Dict[str, float] = {}
     include_gap_levels: set[str] = {"major"}
@@ -84,7 +112,14 @@ def _parse_simple_yaml(path: Path) -> ScoringConfig:
 
 
 def _resolve_config_path(config_path: str) -> Path:
-    """Find a config file: as given, then in the repo checkout, then bundled with the package."""
+    """Find the config file so the tool works from any folder or after a pip install.
+
+    It tries, in order: the path as given (or any absolute path, even if
+    missing); the same relative path inside the repo checkout; and, for paths
+    under "config/", the copy bundled inside the installed package
+    (app._config). If none exists, it returns the path unchanged, and reading
+    it later raises FileNotFoundError.
+    """
     path = Path(config_path)
     if path.exists() or path.is_absolute():
         return path
@@ -109,7 +144,19 @@ def _resolve_config_path(config_path: str) -> Path:
 
 
 def load_scoring_config(config_path: str = "config/scoring_v1.yaml") -> ScoringConfig:
-    """Load scoring configuration from the given YAML path."""
+    """Find, read and validate the scoring config file.
+
+    Args:
+        config_path: Path to the YAML file; relative paths are looked up as
+            described in _resolve_config_path.
+
+    Returns:
+        The validated ScoringConfig.
+
+    Raises:
+        ValueError: If the file content is invalid.
+        FileNotFoundError: If the file cannot be found anywhere.
+    """
     return _parse_simple_yaml(_resolve_config_path(config_path))
 
 
@@ -119,7 +166,24 @@ def compute_health_score(
     security_score: float,
     config: ScoringConfig,
 ) -> tuple[float, ScoreBreakdown]:
-    """Compute a weighted health score and score breakdown from component scores."""
+    """Combine the three component scores into one weighted health score.
+
+    The health score is activity x weight + dependency x weight + security x
+    weight, rounded to 2 decimals. With the default weights (0.30, 0.40, 0.30)
+    dependencies count the most.
+
+    Args:
+        activity_score: Activity component, 0 to 100.
+        dependency_score: Dependency freshness component, 0 to 100.
+        security_score: Security component, 0 to 100.
+        config: The scoring config that supplies the weights.
+
+    Returns:
+        A pair: the health score (0 to 100) and a ScoreBreakdown of the inputs.
+
+    Raises:
+        ValueError: If any component score is outside 0 to 100.
+    """
     for value in (activity_score, dependency_score, security_score):
         if not 0 <= value <= 100:
             raise ValueError("All component scores must be in [0, 100]")
@@ -139,7 +203,7 @@ def compute_health_score(
 
 
 def risk_level_from_score(score: float) -> str:
-    """Map a numeric health score to a Low/Medium/High risk label."""
+    """Turn a health score into a risk label: 75 or more is "Low", 50 or more is "Medium", below 50 is "High"."""
     if score >= 75:
         return "Low"
     if score >= 50:
