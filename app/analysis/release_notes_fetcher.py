@@ -24,14 +24,17 @@ and resolve_pin_lower_bound keep their names and arguments.
 
 from __future__ import annotations
 
+import ipaddress
 import json
 import os
 import re
+import socket
+import time
 from dataclasses import dataclass, field
 from typing import Any
 from urllib.error import HTTPError, URLError
-from urllib.parse import quote, urlparse
-from urllib.request import Request, urlopen
+from urllib.parse import quote, urljoin, urlparse
+from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 from packaging.specifiers import InvalidSpecifier, SpecifierSet
 from packaging.version import InvalidVersion, Version
@@ -46,6 +49,16 @@ _RELEASES_PER_PAGE = 100
 _DEFAULT_MAX_RELEASE_PAGES = 10
 _MAX_CHANGELOG_FILES = 2
 _MAX_CHANGELOG_BYTES = 3_000_000
+# Limits for any one download: JSON replies (PyPI's for big packages runs to
+# tens of megabytes) and a total time, since the timeout only covers a single
+# read and a slow server could otherwise trickle data forever.
+_MAX_JSON_BYTES = 64_000_000
+_MAX_DOWNLOAD_SECONDS = 30.0
+_DOWNLOAD_CHUNK_BYTES = 64 * 1024
+# Hosts this file builds addresses for itself; anything else (a changelog link
+# from a package's PyPI page) must also resolve only to public addresses.
+_KNOWN_HOSTS = frozenset({"api.github.com", "raw.githubusercontent.com", "pypi.org", "github.com"})
+_LOCAL_NAME_SUFFIXES = (".localhost", ".local", ".internal", ".localdomain", ".home.arpa")
 _PER_VERSION_CHAR_LIMIT = 6_000
 _DEFAULT_CHAR_LIMIT = 30_000
 _SPAN_CHAR_LIMIT = 12_000
@@ -169,26 +182,159 @@ def _github_headers() -> dict[str, str]:
     return headers
 
 
-def _http_get(url: str, *, timeout_seconds: int, accept: str = "application/json") -> bytes:
+class UnsafeDownloadError(ValueError):
+    """Raised when a download is refused: not https, not a public host, a redirect off the host, too big or too slow.
+
+    A ValueError, so it is never retried and callers that already handle
+    ValueError for bad downloads handle it too.
+    """
+
+
+class DownloadTooLargeError(UnsafeDownloadError):
+    """Raised when a reply is bigger than the size limit for that download."""
+
+
+def _url_shape_problem(url: str) -> str | None:
+    """Check the parts of an address that can be judged without a network lookup; return the problem, or None if it looks fine.
+
+    The address must be https, carry no user name or password, use the
+    standard port, and not name this machine or a private network directly
+    ("localhost", "10.0.0.5", "printer.local").
+    """
+    try:
+        parsed = urlparse(url)
+        port = parsed.port
+    except ValueError:
+        return "address cannot be read"
+    if parsed.scheme != "https":
+        return "only https addresses are fetched"
+    host = (parsed.hostname or "").rstrip(".").lower()
+    if not host:
+        return "address has no host"
+    if parsed.username or parsed.password:
+        return "address carries a login"
+    if port not in (None, 443):
+        return "address uses a non-standard port"
+    if host == "localhost" or host.endswith(_LOCAL_NAME_SUFFIXES):
+        return "address names a local host"
+    try:
+        literal = ipaddress.ip_address(host.strip("[]"))
+    except ValueError:
+        return None
+    if not literal.is_global:
+        return "address is not a public internet address"
+    return None
+
+
+def _check_download_url(url: str) -> None:
+    """Refuse an address this file should not download from.
+
+    Hosts this file builds addresses for itself (GitHub, PyPI) only get the
+    shape checks. Any other host, such as a changelog link from a package's
+    PyPI page, must also resolve to public internet addresses only, so a
+    package author cannot point a scan at a private or local machine.
+
+    Raises:
+        UnsafeDownloadError: With the reason the address was refused.
+    """
+    problem = _url_shape_problem(url)
+    if problem:
+        raise UnsafeDownloadError(problem)
+    host = (urlparse(url).hostname or "").rstrip(".").lower()
+    if host in _KNOWN_HOSTS:
+        return
+    try:
+        answers = socket.getaddrinfo(host, 443, proto=socket.IPPROTO_TCP)
+    except (OSError, UnicodeError) as exc:
+        raise UnsafeDownloadError(f"host {host} could not be looked up") from exc
+    for answer in answers:
+        try:
+            address = ipaddress.ip_address(str(answer[4][0]).split("%", 1)[0])
+        except ValueError as exc:
+            raise UnsafeDownloadError(f"host {host} gave an unreadable address") from exc
+        if not address.is_global or address.is_multicast:
+            raise UnsafeDownloadError(f"host {host} is not a public internet address")
+
+
+class _SameHostRedirectHandler(HTTPRedirectHandler):
+    """Follow a redirect only to an https address on the same host as the request.
+
+    A redirect to plain http or to another host is refused, so a public link
+    cannot bounce a download to a private address, and the GitHub token
+    (sent only to api.github.com) never leaves that host.
+    """
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):  # noqa: D401, ANN001
+        """Check the redirect target, then let urllib build the follow-up request."""
+        target = urljoin(req.full_url, newurl)
+        old_host = (urlparse(req.full_url).hostname or "").lower()
+        new_host = (urlparse(target).hostname or "").lower()
+        if new_host != old_host:
+            raise UnsafeDownloadError(f"redirect to another host ({new_host or 'none'}) refused")
+        _check_download_url(target)
+        new_request = super().redirect_request(req, fp, code, msg, headers, target)
+        if new_request is not None and new_host != "api.github.com":
+            new_request.remove_header("Authorization")
+        return new_request
+
+
+def _read_limited(response: Any, *, max_bytes: int, deadline: float) -> bytes:
+    """Read a reply in chunks, stopping once it passes max_bytes or the deadline (a time.monotonic value).
+
+    Raises:
+        DownloadTooLargeError: When the reply (or its Content-Length) is over max_bytes.
+        UnsafeDownloadError: When the reply is still arriving at the deadline.
+    """
+    declared = response.headers.get("Content-Length") if getattr(response, "headers", None) else None
+    if declared and str(declared).isdigit() and int(declared) > max_bytes:
+        raise DownloadTooLargeError(f"reply is {declared} bytes, over the {max_bytes} limit")
+    chunks: list[bytes] = []
+    total = 0
+    while True:
+        if time.monotonic() > deadline:
+            raise UnsafeDownloadError("download took too long")
+        chunk = response.read(_DOWNLOAD_CHUNK_BYTES)
+        if not chunk:
+            return b"".join(chunks)
+        total += len(chunk)
+        if total > max_bytes:
+            raise DownloadTooLargeError(f"reply is over the {max_bytes} byte limit")
+        chunks.append(chunk)
+
+
+def _http_get(
+    url: str,
+    *,
+    timeout_seconds: int,
+    accept: str = "application/json",
+    max_bytes: int = _MAX_JSON_BYTES,
+) -> bytes:
     """Download one URL (with retries for temporary failures) and return the raw bytes.
 
     GitHub API requests get the GitHub headers, including the token when one
-    is set; no other host ever sees the token. Every network request in this
-    file goes through here, which is also the one place tests replace.
+    is set; no other host ever sees the token. Only https addresses on public
+    hosts are fetched (see _check_download_url), redirects must stay on the
+    same host, and a reply is cut off past max_bytes or _MAX_DOWNLOAD_SECONDS.
+    Every network request in this file goes through here, which is also the
+    one place tests replace.
 
     Raises:
-        HTTPError, RetryError, URLError or TimeoutError when the download fails.
+        HTTPError, RetryError, URLError or TimeoutError when the download fails;
+        RetryError wrapping an UnsafeDownloadError when it is refused.
     """
     if urlparse(url).netloc == "api.github.com":
         headers = _github_headers()
     else:
         headers = {"Accept": accept, "User-Agent": USER_AGENT}
     request = Request(url, headers=headers)
+    opener = build_opener(_SameHostRedirectHandler)
 
     def _operation() -> bytes:
-        """Make one request and return the reply body."""
-        with urlopen(request, timeout=timeout_seconds) as response:
-            return response.read()
+        """Check the address, make one request and return the reply body."""
+        _check_download_url(url)
+        deadline = time.monotonic() + _MAX_DOWNLOAD_SECONDS
+        with opener.open(request, timeout=timeout_seconds) as response:
+            return _read_limited(response, max_bytes=max_bytes, deadline=deadline)
 
     return run_with_retry(_operation)
 
@@ -544,11 +690,23 @@ def _find_changelog_paths(repo_url: str, *, timeout_seconds: int) -> list[str] |
 
 
 def _download_text(url: str, *, timeout_seconds: int) -> str | None:
-    """Download a text file, returning None if it is missing (404) or too big; other failures raise."""
+    """Download a text file, returning None if it is missing (404) or too big; other failures raise.
+
+    Refused addresses (not https, not public, redirected elsewhere) raise a
+    RetryError wrapping an UnsafeDownloadError, which callers list in
+    fetch_errors.
+    """
     try:
-        data = _http_get(url, timeout_seconds=timeout_seconds, accept="text/plain")
+        data = _http_get(
+            url,
+            timeout_seconds=timeout_seconds,
+            accept="text/plain",
+            max_bytes=_MAX_CHANGELOG_BYTES,
+        )
     except _DOWNLOAD_ERRORS as exc:
         if _http_status(exc) == 404:
+            return None
+        if isinstance(exc, DownloadTooLargeError) or isinstance(exc.__cause__, DownloadTooLargeError):
             return None
         raise
     if len(data) > _MAX_CHANGELOG_BYTES:
@@ -605,9 +763,11 @@ def _changelog_links_from_pypi(project_urls: Any) -> list[str]:
     """Pick plain-text changelog files out of the links on a package's PyPI page.
 
     Only links labeled like a changelog ("Changelog", "Release notes",
-    "History", ...) count. A GitHub "blob" link (a file page) is turned into
-    its raw file address; other links count only if they end in .md, .rst
-    or .txt, since a docs web page cannot be split into versions reliably.
+    "History", ...) count, and only https links to a public-looking host
+    (see _url_shape_problem). A GitHub "blob" link (a file page) is turned
+    into its raw file address; other links count only if they end in .md,
+    .rst or .txt, since a docs web page cannot be split into versions
+    reliably. The host is checked again, with a lookup, when downloading.
     """
     links: list[str] = []
     if not isinstance(project_urls, dict):
@@ -617,9 +777,11 @@ def _changelog_links_from_pypi(project_urls: Any) -> list[str]:
             continue
         parsed = urlparse(url)
         parts = [p for p in parsed.path.split("/") if p]
+        if _url_shape_problem(url):
+            continue
         if parsed.netloc == "github.com" and len(parts) >= 5 and parts[2] == "blob":
             links.append(_raw_github_url(parts[0], parts[1], "/".join(parts[4:]), ref=parts[3]))
-        elif parsed.scheme == "https" and parsed.path.lower().endswith(_TEXT_CHANGELOG_SUFFIXES):
+        elif parsed.path.lower().endswith(_TEXT_CHANGELOG_SUFFIXES):
             links.append(url)
     return links
 

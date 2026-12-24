@@ -47,7 +47,9 @@ class FakeWeb:
         self.wrap_errors = wrap_errors
         self.calls: list[str] = []
 
-    def __call__(self, url: str, *, timeout_seconds: int, accept: str = "application/json") -> bytes:
+    def __call__(
+        self, url: str, *, timeout_seconds: int, accept: str = "application/json", max_bytes: int | None = None
+    ) -> bytes:
         self.calls.append(url)
         answer = self.routes.get(url, 404)
         if isinstance(answer, int):
@@ -437,3 +439,211 @@ def test_changelog_past_size_limit_is_ignored(monkeypatch):
     monkeypatch.setattr(rnf, "_MAX_CHANGELOG_BYTES", 30)
     sections = split_changelog_by_version("## 2.0\n- a\n" + "\n" * 40 + "## 1.0\n- b\n", "demo")
     assert list(sections) == [Version("2.0")]
+
+
+# --- Download safety (changelog links come from package authors) ----------
+
+
+class _NoNetworkOpener:
+    def __init__(self) -> None:
+        self.opened: list[str] = []
+
+    def open(self, request, timeout=None):  # noqa: ANN001
+        self.opened.append(request.full_url)
+        raise AssertionError("no request should be made")
+
+
+def _fake_dns(monkeypatch, address: str) -> None:
+    def fake_getaddrinfo(host, port, *args, **kwargs):  # noqa: ANN001
+        return [(2, 1, 6, "", (address, port))]
+
+    monkeypatch.setattr(rnf.socket, "getaddrinfo", fake_getaddrinfo)
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://docs.example.org/CHANGES.md",
+        "https://localhost/CHANGES.md",
+        "https://127.0.0.1/CHANGES.md",
+        "https://169.254.169.254/latest/meta-data",
+        "https://10.0.0.5/CHANGES.md",
+        "https://[::1]/CHANGES.md",
+        "https://printer.local/CHANGES.md",
+        "https://user:pw@docs.example.org/CHANGES.md",
+        "https://docs.example.org:8443/CHANGES.md",
+        "file:///etc/passwd",
+    ],
+)
+def test_unsafe_changelog_addresses_are_refused_without_a_request(monkeypatch, url):
+    _fake_dns(monkeypatch, "93.184.216.34")
+    opener = _NoNetworkOpener()
+    monkeypatch.setattr(rnf, "build_opener", lambda *handlers: opener)
+    with pytest.raises(RetryError) as caught:
+        rnf._download_text(url, timeout_seconds=1)
+    assert isinstance(caught.value.__cause__, rnf.UnsafeDownloadError)
+    assert opener.opened == []
+
+
+def test_public_name_resolving_to_private_address_is_refused(monkeypatch):
+    _fake_dns(monkeypatch, "192.168.1.10")
+    opener = _NoNetworkOpener()
+    monkeypatch.setattr(rnf, "build_opener", lambda *handlers: opener)
+    with pytest.raises(RetryError) as caught:
+        rnf._download_text("https://docs.example.org/CHANGES.md", timeout_seconds=1)
+    assert "not a public" in str(caught.value.__cause__)
+    assert opener.opened == []
+
+
+def test_host_that_cannot_be_looked_up_is_refused(monkeypatch):
+    def failing_getaddrinfo(*args, **kwargs):  # noqa: ANN001
+        raise OSError("no such host")
+
+    monkeypatch.setattr(rnf.socket, "getaddrinfo", failing_getaddrinfo)
+    with pytest.raises(rnf.UnsafeDownloadError):
+        rnf._check_download_url("https://docs.example.org/CHANGES.md")
+
+
+def test_known_hosts_and_public_hosts_pass(monkeypatch):
+    def no_dns(*args, **kwargs):  # noqa: ANN001
+        raise AssertionError("known hosts need no lookup")
+
+    monkeypatch.setattr(rnf.socket, "getaddrinfo", no_dns)
+    rnf._check_download_url("https://api.github.com/repos/a/b/releases")
+    rnf._check_download_url("https://raw.githubusercontent.com/a/b/HEAD/CHANGES.md")
+    rnf._check_download_url("https://pypi.org/pypi/demo/json")
+    _fake_dns(monkeypatch, "93.184.216.34")
+    rnf._check_download_url("https://docs.example.org/CHANGES.md")
+
+
+def test_pypi_changelog_links_skip_unsafe_addresses():
+    links = rnf._changelog_links_from_pypi(
+        {
+            "Changelog": "http://docs.example.org/CHANGES.md",
+            "Release notes": "https://127.0.0.1/CHANGES.md",
+            "History": "https://intranet.local/HISTORY.md",
+            "Changes": "https://docs.example.org/CHANGES.md",
+            "News": "https://github.com/acme/demo/blob/main/NEWS.md",
+        }
+    )
+    assert links == [
+        "https://docs.example.org/CHANGES.md",
+        "https://raw.githubusercontent.com/acme/demo/main/NEWS.md",
+    ]
+
+
+def _redirect(handler, from_url: str, to_url: str, headers: dict | None = None):
+    from urllib.request import Request
+
+    request = Request(from_url, headers=headers or {})
+    return handler.redirect_request(request, None, 302, "Found", {}, to_url)
+
+
+def test_redirect_to_another_host_or_plain_http_is_refused(monkeypatch):
+    _fake_dns(monkeypatch, "93.184.216.34")
+    handler = rnf._SameHostRedirectHandler()
+    with pytest.raises(rnf.UnsafeDownloadError):
+        _redirect(handler, "https://docs.example.org/CHANGES.md", "https://169.254.169.254/")
+    with pytest.raises(rnf.UnsafeDownloadError):
+        _redirect(handler, "https://docs.example.org/CHANGES.md", "https://evil.example.com/x.md")
+    with pytest.raises(rnf.UnsafeDownloadError):
+        _redirect(handler, "https://docs.example.org/CHANGES.md", "http://docs.example.org/CHANGES.md")
+
+
+def test_redirect_on_same_host_is_followed_and_token_stays_on_github():
+    handler = rnf._SameHostRedirectHandler()
+    follow = _redirect(
+        handler,
+        "https://api.github.com/repos/old/name/releases",
+        "/repositories/1/releases",
+        headers={"Authorization": "Bearer secret"},
+    )
+    assert follow.full_url == "https://api.github.com/repositories/1/releases"
+    assert follow.get_header("Authorization") == "Bearer secret"
+    follow = _redirect(
+        handler,
+        "https://raw.githubusercontent.com/a/b/HEAD/CHANGES.md",
+        "https://raw.githubusercontent.com/a/c/HEAD/CHANGES.md",
+        headers={"Authorization": "Bearer secret"},
+    )
+    assert follow.get_header("Authorization") is None
+
+
+class _FakeResponse:
+    def __init__(self, chunks: list[bytes], content_length: str | None = None, delay: float = 0.0) -> None:
+        self.chunks = list(chunks)
+        self.headers = {"Content-Length": content_length} if content_length else {}
+        self.delay = delay
+
+    def read(self, size: int = -1) -> bytes:
+        import time
+
+        time.sleep(self.delay)
+        return self.chunks.pop(0) if self.chunks else b""
+
+
+def test_download_stops_at_size_limit_while_reading():
+    response = _FakeResponse([b"x" * 600, b"x" * 600])
+    with pytest.raises(rnf.DownloadTooLargeError):
+        rnf._read_limited(response, max_bytes=1000, deadline=float("inf"))
+
+
+def test_download_refused_early_when_declared_size_is_too_big():
+    response = _FakeResponse([b"small"], content_length="5000000")
+    with pytest.raises(rnf.DownloadTooLargeError):
+        rnf._read_limited(response, max_bytes=1000, deadline=float("inf"))
+
+
+def test_slow_download_stops_at_the_deadline():
+    import time
+
+    response = _FakeResponse([b"a"] * 100, delay=0.02)
+    start = time.monotonic()
+    with pytest.raises(rnf.UnsafeDownloadError):
+        rnf._read_limited(response, max_bytes=10_000, deadline=time.monotonic() + 0.1)
+    assert time.monotonic() - start < 1.0
+
+
+def test_oversized_changelog_is_skipped_not_raised(monkeypatch):
+    class Opener:
+        def open(self, request, timeout=None):  # noqa: ANN001
+            return _Context(_FakeResponse([b"x" * 50, b"x" * 50]))
+
+    class _Context:
+        def __init__(self, response):  # noqa: ANN001
+            self.response = response
+
+        def __enter__(self):
+            return self.response
+
+        def __exit__(self, *exc):  # noqa: ANN002
+            return False
+
+    monkeypatch.setattr(rnf, "build_opener", lambda *handlers: Opener())
+    monkeypatch.setattr(rnf, "_MAX_CHANGELOG_BYTES", 60)
+    assert rnf._download_text("https://raw.githubusercontent.com/a/b/HEAD/CHANGES.md", timeout_seconds=1) is None
+
+
+def test_refused_pypi_link_is_listed_in_fetch_errors(web, monkeypatch):
+    real_download = rnf._download_text
+    fake = web(
+        {
+            "https://pypi.org/pypi/demo/json": _pypi(
+                "2.0.0", ["1.0.0", "2.0.0"], urls={"Changelog": "https://docs.example.org/CHANGES.md"}
+            ),
+        }
+    )
+
+    def guarded_download(url, *, timeout_seconds):  # noqa: ANN001
+        if "docs.example.org" in url:
+            _fake_dns(monkeypatch, "10.1.2.3")
+            try:
+                rnf._check_download_url(url)
+            except rnf.UnsafeDownloadError as exc:
+                raise RetryError("Operation failed after 1 attempt", 1) from exc
+        return real_download(url, timeout_seconds=timeout_seconds)
+
+    monkeypatch.setattr(rnf, "_download_text", guarded_download)
+    result = fetch_release_notes_for_range("demo", "1.0.0", "2.0.0")
+    assert "https://docs.example.org/CHANGES.md" not in fake.calls
+    assert any("pypi changelog link" in error for error in result["fetch_errors"])
