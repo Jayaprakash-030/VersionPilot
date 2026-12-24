@@ -117,7 +117,7 @@ def _resolve_config_path(config_path: str) -> Path:
     It tries, in order: the path as given (or any absolute path, even if
     missing); the same relative path inside the repo checkout; and, for paths
     under "config/", the copy bundled inside the installed package
-    (app._config). If none exists, it returns the path unchanged, and reading
+    (versionpilot._config). If none exists, it returns the path unchanged, and reading
     it later raises FileNotFoundError.
     """
     path = Path(config_path)
@@ -129,12 +129,12 @@ def _resolve_config_path(config_path: str) -> Path:
     if repo_copy.exists():
         return repo_copy
 
-    # Installed with pip: the repo's config/ folder ships as app/_config.
+    # Installed with pip: the repo's config/ folder ships as versionpilot/_config.
     if path.parent == Path("config"):
         try:
             from importlib.resources import files
 
-            bundled = files("app._config") / path.name
+            bundled = files("versionpilot._config") / path.name
             if bundled.is_file():
                 return Path(str(bundled))
         except ModuleNotFoundError:

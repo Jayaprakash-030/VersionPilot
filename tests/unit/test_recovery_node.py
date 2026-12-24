@@ -1,8 +1,8 @@
 """Unit tests for recovery_node: retry count, confidence degradation, trace logging."""
 from __future__ import annotations
 
-from app.agents.recovery_node import recovery_node
-from app.agents.state import create_initial_state
+from versionpilot.agents.recovery_node import recovery_node
+from versionpilot.agents.state import create_initial_state
 
 
 def _state(**kwargs):

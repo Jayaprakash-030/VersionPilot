@@ -195,7 +195,7 @@ incomplete for migration analysis.
 Command shape:
 
 ```bash
-vpilot/bin/python -m app.main <repo-url> \
+vpilot/bin/python -m versionpilot.main <repo-url> \
   --mode basic \
   --json \
   --output eval/smoke_<name>.json \
@@ -222,7 +222,7 @@ are available.
 Command:
 
 ```bash
-vpilot/bin/python -m app.main https://github.com/psf/requests \
+vpilot/bin/python -m versionpilot.main https://github.com/psf/requests \
   --mode agent \
   --json \
   --output eval/smoke_agent_requests.json \

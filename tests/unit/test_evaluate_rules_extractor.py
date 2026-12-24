@@ -5,7 +5,7 @@ from pathlib import Path
 from unittest.mock import MagicMock
 from unittest.mock import patch
 
-from app.tools.rules_extractor import RulesExtractor
+from versionpilot.tools.rules_extractor import RulesExtractor
 from eval.evaluate_rules_extractor import (
     evaluate_fixture,
     evaluate_fixture_runs,

@@ -4,8 +4,8 @@ Release notes are written by people and often leave things out. So VersionPilot 
 
 | File | Job |
 |---|---|
-| `app/analysis/api_diff.py` | Downloads both versions, runs the comparison, turns changes into rules, saves results |
-| `app/analysis/_api_diff_worker.py` | Runs griffe in its own process and lists what changed. The only file that imports griffe |
+| `versionpilot/analysis/api_diff.py` | Downloads both versions, runs the comparison, turns changes into rules, saves results |
+| `versionpilot/analysis/_api_diff_worker.py` | Runs griffe in its own process and lists what changed. The only file that imports griffe |
 
 | Used by | How |
 |---|---|

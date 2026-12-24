@@ -1,4 +1,4 @@
-from app.core.risk_scoring import load_scoring_config
+from versionpilot.core.risk_scoring import load_scoring_config
 
 
 def test_default_config_loads_from_another_directory(tmp_path, monkeypatch):

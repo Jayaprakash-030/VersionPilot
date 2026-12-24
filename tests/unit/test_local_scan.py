@@ -5,9 +5,9 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from app.core.models import SecurityMetrics
-from app.core.vulnerability_scanner import VulnerabilityScannerError
-from app.local_scan import (
+from versionpilot.core.models import SecurityMetrics
+from versionpilot.core.vulnerability_scanner import VulnerabilityScannerError
+from versionpilot.local_scan import (
     DEFAULT_CONFIG_PATH,
     NoDependencyFilesError,
     ProjectPathError,
@@ -52,8 +52,8 @@ class TestIsRemoteTarget(unittest.TestCase):
             self.assertFalse(is_remote_target(target), target)
 
 
-@patch("app.local_scan.fetch_security_metrics", side_effect=_no_vulns)
-@patch("app.core.dependency_freshness._fetch_latest_pypi_version", side_effect=_fake_latest)
+@patch("versionpilot.local_scan.fetch_security_metrics", side_effect=_no_vulns)
+@patch("versionpilot.core.dependency_freshness._fetch_latest_pypi_version", side_effect=_fake_latest)
 class TestAnalyzeLocalProject(unittest.TestCase):
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory()
@@ -155,7 +155,7 @@ class TestAnalyzeLocalProject(unittest.TestCase):
         self.assertLess(result["confidence_score"], 0.9)
 
     def test_all_pypi_lookups_failing_marks_freshness_failed(self, pypi, _osv) -> None:
-        from app.core.dependency_freshness import DependencyFreshnessError
+        from versionpilot.core.dependency_freshness import DependencyFreshnessError
 
         pypi.side_effect = DependencyFreshnessError("offline")
 

@@ -4,8 +4,8 @@ Every prompt is in one file, and every call that uses VersionPilot's own key goe
 
 | File | Job |
 |---|---|
-| `app/prompts.py` | All prompts, MCP tool descriptions and judging instructions, under one version number |
-| `app/agents/llm_client.py` | `LLMClient`: picks the provider, calls it, retries, counts tokens and cost |
+| `versionpilot/prompts.py` | All prompts, MCP tool descriptions and judging instructions, under one version number |
+| `versionpilot/agents/llm_client.py` | `LLMClient`: picks the provider, calls it, retries, counts tokens and cost |
 
 ## Where a model is used
 
@@ -17,7 +17,7 @@ Every prompt is in one file, and every call that uses VersionPilot's own key goe
 | `report_node` | `REPORT_SYSTEM` | The template report |
 | MCP sampling, using the editor's model | `CHECK_UPGRADE_SAMPLING_SYSTEM`, `SUGGEST_FIX_SAMPLING_SYSTEM` | Needs no key |
 
-`app/prompts.py` also holds the text a coding agent reads: the server instructions, the tool descriptions, the judging steps in `check_upgrade` results, and the `upgrade_plan` prompt.
+`versionpilot/prompts.py` also holds the text a coding agent reads: the server instructions, the tool descriptions, the judging steps in `check_upgrade` results, and the `upgrade_plan` prompt.
 
 ## The client
 
@@ -44,12 +44,12 @@ Anyone who publishes a package can write its release notes, including text aimed
 
 ## Changing a prompt
 
-1. Edit the text in `app/prompts.py`.
+1. Edit the text in `versionpilot/prompts.py`.
 2. Bump `PROMPTS_VERSION`.
 3. Get the new fingerprint and add it, under the new version, to `KNOWN_FINGERPRINTS` in `tests/unit/test_prompts.py`:
 
    ```bash
-   python -c "from app import prompts; print(prompts.prompts_fingerprint())"
+   python -c "from versionpilot import prompts; print(prompts.prompts_fingerprint())"
    ```
 
 The test fails when the text changes and the version doesn't. Agent reports and the results of `check_upgrade` and `suggest_fix` carry `prompts_version`, so results from different wordings can be told apart. A new prompt must also go in `all_prompts`, or the fingerprint doesn't cover it.

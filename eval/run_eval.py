@@ -6,7 +6,7 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
-from app.core.pipeline import run_pipeline
+from versionpilot.core.pipeline import run_pipeline
 
 
 def parse_args() -> argparse.Namespace:

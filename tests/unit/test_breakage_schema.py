@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import pytest
 
-from app.breakage_schema import (
+from versionpilot.breakage_schema import (
     BREAKAGE_FIELDS,
     BREAKAGE_JSON_SCHEMA,
     BreakageRejected,

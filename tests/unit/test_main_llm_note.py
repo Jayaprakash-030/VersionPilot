@@ -3,7 +3,7 @@ import pytest
 
 pytest.importorskip("langgraph")
 
-from app.main import note_llm_for_agent_mode  # noqa: E402
+from versionpilot.main import note_llm_for_agent_mode  # noqa: E402
 
 _LLM_VARS = (
     "OPENAI_API_KEY",

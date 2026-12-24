@@ -2,7 +2,7 @@ import unittest
 from unittest.mock import patch
 from urllib.error import HTTPError
 
-from app.core.dependency_parser import (
+from versionpilot.core.dependency_parser import (
     DependencyParserError,
     fetch_dependencies,
     MAX_MANIFEST_FILES,
@@ -15,7 +15,7 @@ from app.core.dependency_parser import (
     _merge_dependency_specs,
     _poetry_rule_to_pep440,
 )
-from app.core.models import DependencySpec
+from versionpilot.core.models import DependencySpec
 
 
 class TestDependencyParser(unittest.TestCase):
@@ -100,9 +100,9 @@ dependencies = ["fastapi>=0.110", "uvicorn==0.30.0"]
             return ""
 
         with patch(
-            "app.core.dependency_parser._discover_dependency_manifest_paths",
+            "versionpilot.core.dependency_parser._discover_dependency_manifest_paths",
             return_value=["backend/requirements.txt", "services/api/pyproject.toml"],
-        ), patch("app.core.dependency_parser._fetch_file_content", side_effect=fake_fetch):
+        ), patch("versionpilot.core.dependency_parser._fetch_file_content", side_effect=fake_fetch):
             deps = fetch_dependencies("https://github.com/org/repo")
 
         self.assertEqual([d.name for d in deps], ["fastapi", "uvicorn"])
@@ -119,9 +119,9 @@ dependencies = ["fastapi>=0.110", "requests==2.32.0"]
             return ""
 
         with patch(
-            "app.core.dependency_parser._discover_dependency_manifest_paths",
+            "versionpilot.core.dependency_parser._discover_dependency_manifest_paths",
             return_value=["backend/requirements.txt", "services/api/pyproject.toml"],
-        ), patch("app.core.dependency_parser._fetch_file_content", side_effect=fake_fetch):
+        ), patch("versionpilot.core.dependency_parser._fetch_file_content", side_effect=fake_fetch):
             deps = fetch_dependencies("https://github.com/org/repo")
 
         self.assertEqual([d.name for d in deps], ["requests", "numpy", "fastapi"])
@@ -143,19 +143,19 @@ dependencies = ["fastapi>=0.110", "requests==2.32.0"]
 
         fake_run.paths = list(files)
         with patch(
-            "app.core.dependency_parser._discover_dependency_manifest_paths",
+            "versionpilot.core.dependency_parser._discover_dependency_manifest_paths",
             return_value=list(files),
-        ), patch("app.core.dependency_parser.run_with_retry", side_effect=fake_run):
+        ), patch("versionpilot.core.dependency_parser.run_with_retry", side_effect=fake_run):
             deps = fetch_dependencies("https://github.com/org/repo")
 
         self.assertEqual([(d.name, d.version) for d in deps], [("requests", "2.31.0"), ("flask", "3.0.0")])
 
     def test_fetch_dependencies_raises_parser_error_when_only_file_is_unreadable(self) -> None:
         with patch(
-            "app.core.dependency_parser._discover_dependency_manifest_paths",
+            "versionpilot.core.dependency_parser._discover_dependency_manifest_paths",
             return_value=["requirements.txt"],
         ), patch(
-            "app.core.dependency_parser._fetch_file_content",
+            "versionpilot.core.dependency_parser._fetch_file_content",
             side_effect=DependencyParserError("requirements.txt is not UTF-8 or UTF-16 text"),
         ):
             with self.assertRaises(DependencyParserError):
@@ -168,7 +168,7 @@ dependencies = ["fastapi>=0.110", "requests==2.32.0"]
 
     def test_fetch_dependencies_returns_empty_when_no_manifests_found(self) -> None:
         with patch(
-            "app.core.dependency_parser._discover_dependency_manifest_paths",
+            "versionpilot.core.dependency_parser._discover_dependency_manifest_paths",
             return_value=[],
         ):
             deps = fetch_dependencies("https://github.com/org/repo")
@@ -179,9 +179,9 @@ dependencies = ["fastapi>=0.110", "requests==2.32.0"]
         manifest_paths = [f"service{i}/requirements.txt" for i in range(30)]
 
         with patch(
-            "app.core.dependency_parser._fetch_default_branch",
+            "versionpilot.core.dependency_parser._fetch_default_branch",
             return_value="main",
-        ), patch("app.core.dependency_parser.open_github") as mock_urlopen:
+        ), patch("versionpilot.core.dependency_parser.open_github") as mock_urlopen:
             response = mock_urlopen.return_value.__enter__.return_value
             response.read.return_value = (
                 '{"tree": ['
@@ -192,7 +192,7 @@ dependencies = ["fastapi>=0.110", "requests==2.32.0"]
                 + "]}"
             ).encode("utf-8")
 
-            from app.core.dependency_parser import _discover_dependency_manifest_paths
+            from versionpilot.core.dependency_parser import _discover_dependency_manifest_paths
 
             discovered = _discover_dependency_manifest_paths("https://github.com/org/repo")
 

@@ -13,15 +13,15 @@ import os
 from pathlib import Path
 from typing import Iterator
 
-from app.core.dependency_parser import MANIFEST_FILENAMES
-from app.core.local_project import (
+from versionpilot.core.dependency_parser import MANIFEST_FILENAMES
+from versionpilot.core.local_project import (
     NoDependencyFilesError,
     ProjectPathError,
     _is_skipped_dir,
     read_local_dependencies,
     resolve_project_path as _resolve_local_path,
 )
-from app.core.models import DependencySpec
+from versionpilot.core.models import DependencySpec
 
 __all__ = [
     "NoDependencyFilesError",
@@ -71,7 +71,7 @@ def resolve_project_path(project_path: str) -> Path:
 
     Unlike the CLI, an empty path is an error here: an MCP server's working
     folder is rarely the user's project. Any other path goes to the
-    local-scan resolver in app/core/local_project.py, which expands "~",
+    local-scan resolver in versionpilot/core/local_project.py, which expands "~",
     makes the path absolute and checks that the folder exists.
 
     The calling agent picks project_path, and every file check is relative to
@@ -109,7 +109,7 @@ def require_dependency_file(root: Path) -> None:
     """
     if any((root / name).is_file() and not (root / name).is_symlink() for name in MANIFEST_FILENAMES):
         return
-    from app.core.local_project import find_dependency_files
+    from versionpilot.core.local_project import find_dependency_files
 
     if not find_dependency_files(root):
         raise NoDependencyFilesError(

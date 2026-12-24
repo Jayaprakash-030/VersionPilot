@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import pytest
 
-from app.analysis.deprecated_api_scanner import DeprecatedAPIScanner, is_distinctive_name
+from versionpilot.analysis.deprecated_api_scanner import DeprecatedAPIScanner, is_distinctive_name
 
 FRAME = "pkg.core.Frame"
 READER = "pkg.io.Reader"

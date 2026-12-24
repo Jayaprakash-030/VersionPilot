@@ -6,16 +6,16 @@ updates. This node runs after the evidence node (and again after each recovery
 pass), reads repo_metrics, dependency_metrics, security_metrics, failed_steps
 and confidence_penalty, and writes health_score, risk_level, breakdown,
 data_completeness and confidence_score for the critic node that runs next. It
-reuses the scoring code in app/core. Main entry point: scoring_node.
+reuses the scoring code in versionpilot/core. Main entry point: scoring_node.
 """
 
 from __future__ import annotations
 
 from dataclasses import asdict
 
-from app.agents.state import VersionPilotState
-from app.core.models import DependencyMetrics, RepoMetrics, SecurityMetrics
-from app.core.pipeline import (
+from versionpilot.agents.state import VersionPilotState
+from versionpilot.core.models import DependencyMetrics, RepoMetrics, SecurityMetrics
+from versionpilot.core.pipeline import (
     cap_confidence,
     compute_activity_score,
     compute_data_quality,
@@ -24,7 +24,7 @@ from app.core.pipeline import (
     compute_security_score,
     determine_risk_level,
 )
-from app.core.risk_scoring import load_scoring_config
+from versionpilot.core.risk_scoring import load_scoring_config
 
 _REPO_DEFAULTS = {
     "stars": 0,

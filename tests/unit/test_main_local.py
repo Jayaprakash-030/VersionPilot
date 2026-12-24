@@ -1,6 +1,6 @@
 """CLI tests for local folder targets.
 
-app.main imports the agent graph, so these need langgraph installed, like
+versionpilot.main imports the agent graph, so these need langgraph installed, like
 tests/unit/test_main.py.
 """
 import json
@@ -15,7 +15,7 @@ import pytest
 
 pytest.importorskip("langgraph")
 
-from app.main import main, parse_args  # noqa: E402
+from versionpilot.main import main, parse_args  # noqa: E402
 
 _FAKE_RESULT = {
     "source": "local",
@@ -43,8 +43,8 @@ class TestMainLocalTarget(unittest.TestCase):
             out = Path(tmpdir) / "out.json"
             argv = ["prog", tmpdir, "--output", str(out)]
             with patch.object(sys, "argv", argv), \
-                 patch("app.main.analyze_local_project", return_value=_FAKE_RESULT) as scan, \
-                 patch("app.main.run_pipeline") as remote:
+                 patch("versionpilot.main.analyze_local_project", return_value=_FAKE_RESULT) as scan, \
+                 patch("versionpilot.main.run_pipeline") as remote:
                 main()
             scan.assert_called_once()
             self.assertEqual(scan.call_args[0][0], tmpdir)
@@ -57,8 +57,8 @@ class TestMainLocalTarget(unittest.TestCase):
             report = unittest.mock.MagicMock()
             report.to_dict.return_value = {"health_score": 70.0}
             with patch.object(sys, "argv", argv), \
-                 patch("app.main.analyze_local_project") as scan, \
-                 patch("app.main.run_pipeline", return_value=report) as remote:
+                 patch("versionpilot.main.analyze_local_project") as scan, \
+                 patch("versionpilot.main.run_pipeline", return_value=report) as remote:
                 main()
             scan.assert_not_called()
             remote.assert_called_once()
@@ -78,7 +78,7 @@ class TestMainLocalTarget(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmpdir:
             argv = ["prog", tmpdir, "--mode", "agent"]
             with patch.object(sys, "argv", argv), \
-                 patch("app.main.analyze_local_project") as scan, \
+                 patch("versionpilot.main.analyze_local_project") as scan, \
                  self.assertRaises(SystemExit) as ctx:
                 main()
             self.assertEqual(ctx.exception.code, 2)

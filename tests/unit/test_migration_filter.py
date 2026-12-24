@@ -3,8 +3,8 @@ from __future__ import annotations
 import json
 from unittest.mock import MagicMock, patch
 
-from app.agents.llm_client import LLMClient
-from app.agents.migration_filter import filter_migration_plan
+from versionpilot.agents.llm_client import LLMClient
+from versionpilot.agents.migration_filter import filter_migration_plan
 
 
 def _plan() -> dict:
@@ -58,7 +58,7 @@ def _telemetry() -> dict:
     }
 
 
-@patch("app.agents.migration_filter.LLMClient.is_available", return_value=False)
+@patch("versionpilot.agents.migration_filter.LLMClient.is_available", return_value=False)
 def test_skips_when_llm_unavailable(_mock_avail):
     result = filter_migration_plan(
         "https://github.com/example/repo",
@@ -71,8 +71,8 @@ def test_skips_when_llm_unavailable(_mock_avail):
     assert result["migration_plan"]["steps"] == _plan()["steps"]
 
 
-@patch("app.agents.migration_filter.LLMClient.is_available", return_value=True)
-@patch("app.agents.migration_filter.LLMClient")
+@patch("versionpilot.agents.migration_filter.LLMClient.is_available", return_value=True)
+@patch("versionpilot.agents.migration_filter.LLMClient")
 def test_filters_only_selected_heuristic_steps(MockLLM, _mock_avail):
     llm = MagicMock()
     llm.call.return_value = json.dumps(
@@ -105,8 +105,8 @@ def test_filters_only_selected_heuristic_steps(MockLLM, _mock_avail):
     assert result["telemetry"]["output_tokens"] == 22
 
 
-@patch("app.agents.migration_filter.LLMClient.is_available", return_value=True)
-@patch("app.agents.migration_filter.LLMClient")
+@patch("versionpilot.agents.migration_filter.LLMClient.is_available", return_value=True)
+@patch("versionpilot.agents.migration_filter.LLMClient")
 def test_invalid_filter_response_falls_back_to_original_steps(MockLLM, _mock_avail):
     llm = MagicMock()
     llm.call.return_value = json.dumps({"unexpected": True})
@@ -128,8 +128,8 @@ def test_invalid_filter_response_falls_back_to_original_steps(MockLLM, _mock_ava
     assert result["migration_plan"]["llm_filter"]["status"] == "fallback"
 
 
-@patch("app.agents.migration_filter.LLMClient.is_available", return_value=True)
-@patch("app.agents.migration_filter.LLMClient")
+@patch("versionpilot.agents.migration_filter.LLMClient.is_available", return_value=True)
+@patch("versionpilot.agents.migration_filter.LLMClient")
 def test_allow_dropping_all_heuristic_steps(MockLLM, _mock_avail):
     llm = MagicMock()
     llm.call.return_value = json.dumps(
@@ -156,8 +156,8 @@ def test_allow_dropping_all_heuristic_steps(MockLLM, _mock_avail):
     assert result["migration_plan"]["steps"][0]["type"] == "deprecated_api_replacement"
 
 
-@patch("app.agents.migration_filter.LLMClient.is_available", return_value=True)
-@patch("app.agents.migration_filter.LLMClient")
+@patch("versionpilot.agents.migration_filter.LLMClient.is_available", return_value=True)
+@patch("versionpilot.agents.migration_filter.LLMClient")
 def test_candidate_steps_reach_the_llm_as_untrusted_data(MockLLM, _mock_avail):
     llm = MagicMock()
     llm.call.return_value = json.dumps({"keep_ids": [], "rationale": ""})

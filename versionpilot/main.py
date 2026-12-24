@@ -297,7 +297,7 @@ def note_llm_for_agent_mode() -> str:
     report steps then use fixed rules and a template. This line makes it
     clear which of the two a run used. The provider comes from
     VERSIONPILOT_LLM_PROVIDER or whichever key is set (see
-    app/agents/llm_client.py); an unknown provider name is reported here
+    versionpilot/agents/llm_client.py); an unknown provider name is reported here
     instead of failing the run.
     """
     try:

@@ -7,7 +7,7 @@ import pytest
 
 pytest.importorskip("mcp")
 
-from app.mcp_server import server, tools  # noqa: E402
+from versionpilot.mcp_server import server, tools  # noqa: E402
 
 EXPECTED_TOOLS = {"check_upgrade", "scan_project", "get_breaking_changes", "suggest_fix", "health_report"}
 

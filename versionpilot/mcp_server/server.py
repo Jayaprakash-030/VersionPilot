@@ -6,14 +6,14 @@ tools.py, plus one prompt, and serves them over stdio (talking through standard
 input and output). check_upgrade and suggest_fix are registered in their
 sampling.py versions, which can ask the client's own model to judge; no
 VersionPilot AI key is needed. The server instructions, tool titles and
-descriptions and the prompt text come from app/prompts.py. Start it with ``versionpilot-mcp`` or ``python -m app.mcp_server``;
+descriptions and the prompt text come from versionpilot/prompts.py. Start it with ``versionpilot-mcp`` or ``python -m versionpilot.mcp_server``;
 it needs the optional extra ``pip install "versionpilot[mcp]"``. Entry points: build_server, main.
 """
 from __future__ import annotations
 
 from typing import Any
 
-from app import prompts
+from versionpilot import prompts
 
 from . import tools
 
@@ -91,7 +91,7 @@ def build_server() -> Any:
 def main() -> None:
     """Console entry point: build the server and run it over stdio.
 
-    Used by the ``versionpilot-mcp`` command and by ``python -m app.mcp_server``.
+    Used by the ``versionpilot-mcp`` command and by ``python -m versionpilot.mcp_server``.
     The AI client starts this process and talks to it through its standard
     input and output.
 

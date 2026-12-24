@@ -7,8 +7,8 @@ from __future__ import annotations
 
 import pytest
 
-from app.analysis import api_diff
-from app.analysis.deprecated_api_scanner import DeprecatedAPIScanner
+from versionpilot.analysis import api_diff
+from versionpilot.analysis.deprecated_api_scanner import DeprecatedAPIScanner
 
 
 def scan(source: str, symbols: dict) -> set[tuple[int, str, str]]:

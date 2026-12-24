@@ -7,9 +7,9 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from app.analysis.deprecated_api_scanner import DeprecatedAPIScanner
-from app.analysis.migration_planner import MigrationPlanner
-from app.tools.rules_extractor import RulesExtractor
+from versionpilot.analysis.deprecated_api_scanner import DeprecatedAPIScanner
+from versionpilot.analysis.migration_planner import MigrationPlanner
+from versionpilot.tools.rules_extractor import RulesExtractor
 
 
 def _load_json(path: Path) -> Any:
