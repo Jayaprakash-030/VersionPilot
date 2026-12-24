@@ -80,8 +80,8 @@ Measured on 43 real upgrades from 26 open-source projects (numpy 2, pandas 2, py
 |---|---|---|
 | Breaks found (of the 422 it's built to catch) | 36.5% | **62.8%** |
 | Without the largest project (Netflix dispatch) | 33.1% | **39.8%** |
-| False alarms | 843 | **197** |
-| Findings that point at a real break | 10% | **40%** |
+| False alarms | 843 | **244** |
+| Findings that point at a real break | 10% | **35%** |
 
 - By kind of change: 89% of removed APIs found, 82% of renamed, 30% of deprecated, 27% of changed arguments.
 - What each fix changed, the score per package and what is still missed are in [the full results](eval/benchmark/results/RESULTS.md).
