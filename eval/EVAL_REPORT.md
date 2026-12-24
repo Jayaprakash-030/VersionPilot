@@ -54,6 +54,7 @@ Command:
 ```bash
 vpilot/bin/python -m eval.evaluate_rules_extractor \
   eval/fixtures/rules_extractor \
+  --runs-per-fixture 3 \
   --output eval/rules_extractor_report.json
 ```
 

@@ -55,7 +55,7 @@ Keys, Cursor setup, every option and the MCP tools are in [docs/USAGE.md](docs/U
 
 ```
 release notes ──────────────► breaking changes and deprecations ─┐
-                              (AI, or pattern matching)          │
+                              (read by AI)                       │
                                                                  ├──► rules ──► scan of your code ──► file, line, fix
 old vs new package code ────► removed, renamed, changed APIs ────┘
 (griffe, no AI)

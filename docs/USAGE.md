@@ -79,7 +79,7 @@ Saved report: artifacts/<run_id>-local.json
 
 A local folder runs in basic mode. Agent mode needs a GitHub URL; pass `--repo-path` to point it at a local checkout of that repo.
 
-Add `--api-diff` to also compare each outdated package's current and latest code and list the lines in the folder that would break (see [Comparing old and new code](HOW_IT_WORKS.md#comparing-old-and-new-code)). It needs no AI key.
+Add `--api-diff` to also compare each outdated package's current and latest code and list the lines in the folder that would break (see [Comparing the old and new version](internals/version-comparison.md)). It needs no AI key.
 
 ```bash
 versionpilot path/to/project --api-diff
@@ -131,7 +131,6 @@ The MCP server needs no AI key of its own. VersionPilot gathers the evidence wit
 
 - **Evidence pack:** `check_upgrade` returns the breaking changes and deprecations from the release notes for the version range, the API names they mention, an excerpt of the notes, and every line that imports or uses the package with the code around it. Lines that use an API the notes name are flagged. It also returns plain scores (version gap, counts and an upgrade risk) and short instructions telling the agent how to judge.
 - **Client's model, when available:** if the editor supports MCP sampling, VersionPilot asks the editor's own model to judge the lines and returns its answer in `breakages` (`judged_by: "client_model"`). If sampling isn't supported or fails, the tool returns the evidence pack and your agent judges from it.
-
 - **One answer shape:** every judge answers in the same shape: `file`, `line`, `old_api`, `reason`, `release_note_line` (the release-note line it relied on, copied from the evidence), `replacement` and `confidence`. `check_upgrade` returns it as `answer_schema`. VersionPilot drops any finding from the editor's model or its own LLM that points at a line it wasn't shown or doesn't cite a real release-note line, and lists what it dropped.
 
 `VERSIONPILOT_MCP_JUDGE` picks who judges:
