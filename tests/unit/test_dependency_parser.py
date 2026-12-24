@@ -127,6 +127,45 @@ dependencies = ["fastapi>=0.110", "requests==2.32.0"]
         self.assertEqual([d.name for d in deps], ["requests", "numpy", "fastapi"])
         self.assertEqual(deps[0].version, "2.31.0")
 
+    def test_fetch_dependencies_skips_non_utf8_file_and_reads_the_rest(self) -> None:
+        import base64
+
+        files = {
+            "legacy/requirements.txt": b"caf\xe9==1.0\n",
+            "requirements.txt": b"\xef\xbb\xbfrequests==2.31.0\n",
+            "pyproject.toml": b'project = "x"\n',
+            "win/requirements.txt": "flask==3.0.0\r\n".encode("utf-16"),
+        }
+
+        def fake_run(operation):
+            path = fake_run.paths.pop(0)
+            return {"content": base64.b64encode(files[path]).decode("ascii")}
+
+        fake_run.paths = list(files)
+        with patch(
+            "app.core.dependency_parser._discover_dependency_manifest_paths",
+            return_value=list(files),
+        ), patch("app.core.dependency_parser.run_with_retry", side_effect=fake_run):
+            deps = fetch_dependencies("https://github.com/org/repo")
+
+        self.assertEqual([(d.name, d.version) for d in deps], [("requests", "2.31.0"), ("flask", "3.0.0")])
+
+    def test_fetch_dependencies_raises_parser_error_when_only_file_is_unreadable(self) -> None:
+        with patch(
+            "app.core.dependency_parser._discover_dependency_manifest_paths",
+            return_value=["requirements.txt"],
+        ), patch(
+            "app.core.dependency_parser._fetch_file_content",
+            side_effect=DependencyParserError("requirements.txt is not UTF-8 or UTF-16 text"),
+        ):
+            with self.assertRaises(DependencyParserError):
+                fetch_dependencies("https://github.com/org/repo")
+
+    def test_pyproject_with_scalar_sections_gives_no_dependencies(self) -> None:
+        self.assertEqual(parse_pyproject_specs('project = "x"\n'), [])
+        self.assertEqual(parse_pyproject_specs('[tool]\npoetry = 1\n'), [])
+        self.assertEqual(parse_pyproject_specs('[project]\noptional-dependencies = "x"\n'), [])
+
     def test_fetch_dependencies_returns_empty_when_no_manifests_found(self) -> None:
         with patch(
             "app.core.dependency_parser._discover_dependency_manifest_paths",

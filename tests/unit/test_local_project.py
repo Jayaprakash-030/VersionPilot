@@ -153,5 +153,53 @@ class TestReadLocalDependencies(unittest.TestCase):
         self.assertNotIsInstance(ctx.exception, NoDependencyFilesError)
 
 
+class TestOddDependencyFiles(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self._tmp.name)
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    def test_utf8_bom_keeps_first_package(self) -> None:
+        (self.root / "requirements.txt").write_bytes(b"\xef\xbb\xbfrequests==2.31.0\nflask==3.0.0\n")
+        result = read_local_dependencies(self.root)
+        self.assertEqual([d.name for d in result.dependencies], ["requests", "flask"])
+        self.assertEqual(result.dependencies[0].version, "2.31.0")
+        self.assertEqual(result.errors, [])
+
+    def test_utf16_pip_freeze_file_is_read(self) -> None:
+        text = "requests==2.31.0\r\nflask==3.0.0\r\n"
+        (self.root / "requirements.txt").write_bytes(text.encode("utf-16"))
+        result = read_local_dependencies(self.root)
+        self.assertEqual(
+            [(d.name, d.version) for d in result.dependencies],
+            [("requests", "2.31.0"), ("flask", "3.0.0")],
+        )
+
+    def test_utf16_without_bom_is_read(self) -> None:
+        (self.root / "requirements.txt").write_bytes("idna==3.6\n".encode("utf-16-le"))
+        result = read_local_dependencies(self.root)
+        self.assertEqual([(d.name, d.version) for d in result.dependencies], [("idna", "3.6")])
+
+    def test_non_utf8_file_is_noted_and_others_still_read(self) -> None:
+        _write(self.root, "pyproject.toml", '[project]\ndependencies = ["httpx>=0.24"]\n')
+        sub = self.root / "legacy"
+        sub.mkdir()
+        (sub / "requirements.txt").write_bytes(b"caf\xe9==1.0\n\xff\xfe\x00")
+        result = read_local_dependencies(self.root)
+        self.assertEqual([d.name for d in result.dependencies], ["httpx"])
+        self.assertEqual(len(result.errors), 1)
+        self.assertIn("legacy/requirements.txt", result.errors[0])
+
+    def test_pyproject_with_non_table_sections_does_not_crash(self) -> None:
+        _write(self.root, "pyproject.toml", 'project = "x"\ntool = 3\n')
+        _write(self.root, "sub/pyproject.toml", '[tool]\npoetry = "x"\n[project]\ndependencies = "flask"\n')
+        _write(self.root, "requirements.txt", "requests==2.31.0\n")
+        result = read_local_dependencies(self.root)
+        self.assertEqual([d.name for d in result.dependencies], ["requests"])
+        self.assertEqual(result.errors, [])
+
+
 if __name__ == "__main__":
     unittest.main()

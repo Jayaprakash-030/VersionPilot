@@ -71,6 +71,30 @@ def normalize_package_name(name: str) -> str:
     return _NAME_SEPARATORS.sub("-", name.strip()).lower()
 
 
+def decode_manifest_bytes(data: bytes, name: str = "dependency file") -> str:
+    """Turn the raw bytes of a dependency file into text.
+
+    Handles the encodings these files show up in: UTF-8 with or without a
+    byte-order mark (Windows Notepad adds one) and UTF-16 (PowerShell's
+    "pip freeze > requirements.txt" writes it), detected by its byte-order
+    mark or by the zero bytes every ASCII character carries in UTF-16.
+
+    Raises:
+        DependencyParserError: If the bytes are none of these, so the caller
+            can note the file and carry on with the others.
+    """
+    if data.startswith((b"\xff\xfe", b"\xfe\xff")):
+        encoding = "utf-16"
+    elif data[:2].count(b"\x00") == 1 and len(data) % 2 == 0:
+        encoding = "utf-16-le" if data[1:2] == b"\x00" else "utf-16-be"
+    else:
+        encoding = "utf-8-sig"
+    try:
+        return data.decode(encoding)
+    except UnicodeDecodeError as exc:
+        raise DependencyParserError(f"{name} is not UTF-8 or UTF-16 text") from exc
+
+
 def version_from_specifiers(spec_set: SpecifierSet) -> str | None:
     """Pick the one version that best describes a set of version clauses, or None if none is named.
 
@@ -335,8 +359,20 @@ def parse_pyproject_specs(pyproject_text: str) -> list[DependencySpec]:
     except tomllib.TOMLDecodeError as exc:
         raise DependencyParserError("Could not parse pyproject.toml") from exc
 
+    if not isinstance(data, dict):
+        return []
     specs: list[DependencySpec] = []
     index: dict[str, int] = {}
+
+    def _table(parent: object, key: str) -> dict:
+        """Return parent[key] when both are tables (dicts), else an empty dict, so "project = 'x'" is skipped, not a crash."""
+        if not isinstance(parent, dict):
+            return {}
+        value = parent.get(key)
+        return value if isinstance(value, dict) else {}
+
+    project = _table(data, "project")
+    poetry = _table(_table(data, "tool"), "poetry")
 
     def _add_raw_dep(raw_dep: str) -> None:
         """Parse one requirement string and add it to the results, merging with an earlier entry for the same package."""
@@ -345,14 +381,14 @@ def parse_pyproject_specs(pyproject_text: str) -> list[DependencySpec]:
             _merge_into(specs, index, spec)
 
     # PEP 621 style: [project] dependencies = [...]
-    project_deps = data.get("project", {}).get("dependencies", [])
+    project_deps = project.get("dependencies", [])
     if isinstance(project_deps, list):
         for dep in project_deps:
             if isinstance(dep, str):
                 _add_raw_dep(dep)
 
     # PEP 621 optional dependencies: [project.optional-dependencies]
-    optional_deps = data.get("project", {}).get("optional-dependencies", {})
+    optional_deps = project.get("optional-dependencies", {})
     if isinstance(optional_deps, dict):
         for dep_list in optional_deps.values():
             if isinstance(dep_list, list):
@@ -361,7 +397,7 @@ def parse_pyproject_specs(pyproject_text: str) -> list[DependencySpec]:
                         _add_raw_dep(dep)
 
     # Poetry style: [tool.poetry.dependencies]
-    poetry_deps = data.get("tool", {}).get("poetry", {}).get("dependencies", {})
+    poetry_deps = poetry.get("dependencies", {})
     if isinstance(poetry_deps, dict):
         for name, value in poetry_deps.items():
             if name.lower() == "python":
@@ -396,6 +432,7 @@ def _fetch_file_content(repo_url: str, path: str, timeout_seconds: int = 8) -> s
     Raises:
         HTTPError: For an error not worth retrying, such as 404 (no such file).
         RetryError: If a temporary failure (network, 429, 5xx) kept failing.
+        DependencyParserError: If the file is not readable text.
     """
     ref = parse_repo_url(repo_url)
     api_url = f"https://api.github.com/repos/{ref.owner}/{ref.repo}/contents/{path}"
@@ -414,7 +451,11 @@ def _fetch_file_content(repo_url: str, path: str, timeout_seconds: int = 8) -> s
     encoded = payload.get("content", "")
     if not encoded:
         return ""
-    return base64.b64decode(encoded).decode("utf-8")
+    try:
+        raw = base64.b64decode(encoded)
+    except ValueError as exc:
+        raise DependencyParserError(f"{path} could not be decoded") from exc
+    return decode_manifest_bytes(raw, path)
 
 
 def _fetch_default_branch(repo_url: str, timeout_seconds: int = 8) -> str:
@@ -563,6 +604,8 @@ def fetch_dependencies(repo_url: str, timeout_seconds: int = 8) -> list[Dependen
                 errors.append(f"{path} fetch failed: {exc}")
         except DependencyParserError as exc:
             errors.append(f"{path} parse failed: {exc}")
+        except (ValueError, TypeError, AttributeError) as exc:
+            errors.append(f"{path} parse failed: {type(exc).__name__}: {exc}")
         except (RetryError, URLError, TimeoutError) as exc:
             errors.append(f"{path} fetch failed: {exc}")
 

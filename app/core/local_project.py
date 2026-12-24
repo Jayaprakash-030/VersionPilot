@@ -20,6 +20,7 @@ from .dependency_parser import (
     MAX_MANIFEST_FILES,
     DependencyParserError,
     _merge_dependency_specs,
+    decode_manifest_bytes,
     parse_pyproject_specs,
     parse_requirements_specs,
 )
@@ -153,11 +154,15 @@ def _parse_dependency_file(path: Path) -> list[DependencySpec]:
     An empty pyproject.toml gives an empty list; any other file name also
     gives an empty list.
 
+    The file may be UTF-8 (with or without a byte-order mark) or UTF-16; see
+    dependency_parser.decode_manifest_bytes.
+
     Raises:
-        DependencyParserError: If a pyproject.toml is not valid TOML.
-        OSError, UnicodeDecodeError: If the file cannot be read as UTF-8 text.
+        DependencyParserError: If a pyproject.toml is not valid TOML or the
+            file is not readable text.
+        OSError: If the file cannot be opened.
     """
-    text = path.read_text(encoding="utf-8")
+    text = decode_manifest_bytes(path.read_bytes(), path.name)
     if path.name == "requirements.txt":
         return parse_requirements_specs(text)
     if path.name == "pyproject.toml":
@@ -205,6 +210,8 @@ def read_local_dependencies(project_path: str | os.PathLike[str] = ".") -> Local
             errors.append(f"{relative} parse failed: {exc}")
         except (OSError, UnicodeDecodeError) as exc:
             errors.append(f"{relative} read failed: {exc}")
+        except (ValueError, TypeError, AttributeError, RecursionError) as exc:
+            errors.append(f"{relative} parse failed: {type(exc).__name__}: {exc}")
 
     if not read_files:
         raise DependencyParserError("; ".join(errors))
