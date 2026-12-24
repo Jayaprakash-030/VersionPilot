@@ -25,6 +25,7 @@ load_dotenv()
 from .core.pipeline import build_run_id, run_pipeline
 from .core.risk_scoring import load_scoring_config
 from .agents.graph import run_graph
+from .agents.llm_client import LLMClient, configured_model, configured_provider
 from .core.dependency_parser import DependencyParserError
 from .local_scan import analyze_local_project, is_remote_target
 
@@ -200,6 +201,32 @@ def warn_if_no_github_token() -> bool:
     return True
 
 
+def note_llm_for_agent_mode() -> str:
+    """Say on the error output which LLM agent mode will use, or that it will use its built-in rules, and return that line.
+
+    Agent mode works without an LLM (large language model): the critic and
+    report steps then use fixed rules and a template. This line makes it
+    clear which of the two a run used. The provider comes from
+    VERSIONPILOT_LLM_PROVIDER or whichever key is set (see
+    app/agents/llm_client.py); an unknown provider name is reported here
+    instead of failing the run.
+    """
+    try:
+        provider = configured_provider()
+    except ValueError as exc:
+        line = f"[VersionPilot] {exc}. Agent mode will use its built-in rules instead of an LLM."
+    else:
+        if LLMClient.is_available():
+            line = f"[VersionPilot] Agent mode is using {provider} model {configured_model(provider)}."
+        else:
+            line = (
+                "[VersionPilot] No LLM key set (OPENAI_API_KEY, ANTHROPIC_API_KEY or "
+                "VERSIONPILOT_LLM_API_KEY), so agent mode will use its built-in rules."
+            )
+    print(line, file=sys.stderr)
+    return line
+
+
 def main() -> None:
     """Run VersionPilot from the command line: pick the kind of check, run it, save and print the result.
 
@@ -238,6 +265,7 @@ def main() -> None:
         return
 
     if args.mode == "agent":
+        note_llm_for_agent_mode()
         try:
             final_state = run_graph(
                 repo_url=args.repo_url,

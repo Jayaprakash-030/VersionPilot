@@ -84,6 +84,14 @@ def configured_api_key(provider: str) -> str:
     )
 
 
+def configured_model(provider: str) -> str:
+    """Return the model name for the provider: VERSIONPILOT_LLM_MODEL, then OPENAI_MODEL (OpenAI only), then the provider's default."""
+    model = os.environ.get("VERSIONPILOT_LLM_MODEL")
+    if not model and provider == "openai":
+        model = os.environ.get("OPENAI_MODEL")
+    return model or LLMClient.DEFAULT_MODELS[provider]
+
+
 class LLMClient:
     """A thin, provider-agnostic wrapper used by the critic and report nodes, the migration filter and the rules extractor.
 
@@ -136,10 +144,7 @@ class LLMClient:
         if self.provider not in SUPPORTED_PROVIDERS:
             raise ValueError(f"Unsupported LLM provider: {self.provider!r}")
 
-        env_model = os.environ.get("VERSIONPILOT_LLM_MODEL")
-        if not env_model and self.provider == "openai":
-            env_model = os.environ.get("OPENAI_MODEL")
-        self.model = model or env_model or self.DEFAULT_MODELS[self.provider]
+        self.model = model or configured_model(self.provider)
         self.api_key = configured_api_key(self.provider)
         self.client = OpenAI(api_key=self.api_key) if self.provider == "openai" else None
 
