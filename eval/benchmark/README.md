@@ -110,12 +110,32 @@ python3 eval/benchmark/run_benchmark.py --mode no_key && python3 eval/benchmark/
 ```
 
 - `--mode no_key` (default) uses no AI: the old-vs-new API comparison plus release-note hints. Findings are tagged `confirmed`, `possible` (matched by method name only) or `notes_hint`, and each is scored on its own and added together.
-- `--mode llm_rules` adds VersionPilot's AI rules extraction from the release notes, and `--mode plain_ai` is the plain coding AI baseline. Both need a key in the environment (`VERSIONPILOT_LLM_API_KEY` with `VERSIONPILOT_LLM_PROVIDER`, or `OPENAI_API_KEY` / `ANTHROPIC_API_KEY`).
 - `--cases id1 id2` runs only those cases.
+- `--output file.jsonl` writes the raw results somewhere else; give the same file to the scorer with `--raw`.
 - Reruns are cheap: shallow clones of each case (at its before-fix commit) and the downloaded package versions are kept in `~/.cache/versionpilot-bench` (set `VERSIONPILOT_BENCH_CACHE` or `--cache-dir` to move it) and reused. `--clear-cache` deletes it first. The clones are only read, never run.
 - Version labels become exact releases: the newest release in the `from_version` series and the first release in the `to_version` series (numpy `1.26` to `2.0` is 1.26.4 to 2.0.0).
-- Results go to `results/raw_<mode>.jsonl` and `results/scores_<mode>.json`, each tagged with `PROMPTS_VERSION`, the VersionPilot commit and the griffe version.
+- Results go to `results/raw_<mode>.jsonl` and `results/scores_<mode>.json`, each tagged with `PROMPTS_VERSION`, the VersionPilot commit and the griffe version. The scores file is made from the raw one, so git ignores it.
 - `results/false_alarm_review.json` lists findings checked by hand that match no labelled site but are real uses of a removed or deprecated API; the scorer doesn't count those as false alarms.
+
+### The AI modes
+
+| Mode | What it does | Needs |
+|---|---|---|
+| `llm_rules` | The no-AI findings plus the rules VersionPilot's AI reads from the release notes | An AI key and `GITHUB_TOKEN` |
+| `plain_ai` | The baseline to beat: a plain AI model reads the project's files that import the package and says which lines break. No VersionPilot | An AI key |
+
+The key comes from the environment: `VERSIONPILOT_LLM_API_KEY` with `VERSIONPILOT_LLM_PROVIDER` (`openai` or `anthropic`), or `OPENAI_API_KEY` / `ANTHROPIC_API_KEY`. `VERSIONPILOT_LLM_MODEL` picks the model. Use the same model for both modes, or the comparison says more about the models than about VersionPilot.
+
+These runs cost money, so they are built to be stopped and continued:
+
+- One tiny test question goes out first. A bad key or model name stops the run there.
+- Each finished case is saved right away. Running the same command again does only the cases that are left.
+- `--fresh` drops the saved results and pays for every case again. Results from another model or another version of the code are refused, not mixed in.
+- The run stops after two cases in a row with no answer from the AI.
+- `llm_rules` marks a case `notes_failed` and doesn't ask the AI when GitHub refuses the release notes. Without the notes there is nothing for it to read. Run the command again later to retry those cases.
+- Each row records the model, the tokens and an estimated cost. The prices are a small table in `app/agents/llm_client.py`; for a model that isn't in it the cost shows as unknown, unless you set `VERSIONPILOT_LLM_INPUT_USD_PER_1M` and `VERSIONPILOT_LLM_OUTPUT_USD_PER_1M`.
+
+`plain_ai` is by far the larger run: about 700 questions holding 35 million characters of code. `llm_rules` sends at most 8 questions of 6,500 characters per case.
 
 ## Scoring
 
@@ -131,6 +151,6 @@ For each case:
 8. Report test-file sites separately, since some tools skip tests.
 9. Sum across cases, overall and per package, per `change_kind` and per `change_type`.
 
-Baseline: run the same cases through a plain coding AI with no VersionPilot, given the same base snapshot and the instruction "find the code that breaks when upgrading `package` from `from_version` to `to_version`". Score it exactly the same way: the same in-scope and overall recall, and the same false-alarm rules.
+The `plain_ai` baseline is scored exactly the same way.
 
-Every result row records `PROMPTS_VERSION` from `app/prompts.py`, so a prompt change can be compared against earlier runs on the same cases. The planned API comparison (old vs new package versions) gets its own run tagged the same way, so its effect shows as a before-and-after on the same cases.
+Every result row records `PROMPTS_VERSION` and the last commit that changed `app/`, so a change to the prompts or the code can be compared with earlier runs on the same cases. Update `results/RESULTS.md` when a change moves the score, and say what got worse as well as what got better.

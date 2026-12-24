@@ -114,7 +114,8 @@ Details: [command-line.md](docs/internals/command-line.md)
 ### Evaluation
 `eval/`, `pipelines/promote_model.py`
 
-- Fixture evaluations for the scanner, rules extraction, scoring, migrations, reliability and report grounding; a dataset of 43 real upgrades; and a gate to run before approving a new baseline.
+- Fixture evaluations for the scanner, rules extraction, scoring, migrations, reliability and report grounding; a gate to run before approving a new baseline.
+- `eval/benchmark/run_benchmark.py` runs VersionPilot on 43 real upgrades and `score_benchmark.py` compares the findings with the lines each project changed in its own fix. The modes are no AI, AI rules from the notes, and a plain AI model to compare against.
 
 Details: [evaluation.md](docs/internals/evaluation.md)
 
@@ -130,7 +131,8 @@ Don't assume these exist, and don't describe them as working:
 - Changes to arguments or methods of objects defined in a package's private modules (`pkg/_impl.py`).
 - APIs that still exist but warn when used, unless the release notes are read by an LLM.
 - Tracing beyond LangSmith.
-- Evaluations of the prompts, a benchmark run with an LLM key, and a comparison with a plain coding AI. The benchmark's runner isn't in the repo either.
+- Evaluations of the prompts.
+- Benchmark results for the two AI modes. The runner supports them, but only the no-AI mode has been run.
 - A release on PyPI; install from GitHub.
 
 ## Other docs
@@ -141,7 +143,7 @@ Don't assume these exist, and don't describe them as working:
 | [docs/DECISIONS.md](docs/DECISIONS.md) | Something looks odd, redundant or too strict, or you want to add a dependency, a step or a new source of findings. |
 | [docs/USAGE.md](docs/USAGE.md) | You need a command, an option, an environment variable or the MCP setup. |
 | [docs/EVALUATION_PLAN.md](docs/EVALUATION_PLAN.md), [eval/EVAL_REPORT.md](eval/EVAL_REPORT.md) | You need the reasons behind an evaluation, or its results. |
-| [eval/benchmark/README.md](eval/benchmark/README.md) | You're working with the 43 real upgrades. |
+| [eval/benchmark/README.md](eval/benchmark/README.md), [results/RESULTS.md](eval/benchmark/results/RESULTS.md) | You're running the benchmark on the 43 real upgrades, or need its latest score. |
 | [MODEL_CARD.md](MODEL_CARD.md) | You're changing the approved baseline: scoring weights, default model or evaluation thresholds. |
 
 ## Where to make a change
@@ -170,6 +172,7 @@ python -m app.main path/to/project --api-diff
 python -m app.mcp_server           # MCP server over stdio
 python -m eval.evaluate_scanner eval/fixtures/deprecated_api   # only wildcard_import_usage should fail
 python -m pipelines.promote_model  # before approving new weights, prompts or a default model
+python eval/benchmark/run_benchmark.py && python eval/benchmark/score_benchmark.py   # 43 real upgrades, no AI; needs the network
 ```
 
 CI runs the full test suite on Python 3.12 for every pull request into `main`.
@@ -186,7 +189,7 @@ CI runs the full test suite on Python 3.12 for every pull request into `main`.
 - **New calls to GitHub, PyPI and OSV** go through `core/retry.run_with_retry` and send `core/http.USER_AGENT`.
 - A new package folder under `app/` must be added to `[tool.setuptools] packages` in `pyproject.toml`, or a pip install leaves it out.
 - Add tests with every change, in the matching `tests/unit/test_<module>.py`. They use fakes for every network and LLM call. `tests/conftest.py` turns the version comparison off; a test that needs it sets `VERSIONPILOT_API_DIFF=1` and serves fake packages.
-- `eval/*.json`, `config/*` (except the two tracked files) and `artifacts/` are git-ignored. A new file there won't show up in `git status`; one that belongs in the repo needs an exception in `.gitignore`.
+- `eval/*.json`, the benchmark's `scores_*.json`, `config/*` (except the two tracked files) and `artifacts/` are git-ignored. A new file there won't show up in `git status`; one that belongs in the repo needs an exception in `.gitignore`.
 - Ask before adding a dependency. Commit messages are one short plain line.
 
 ## Keep these docs true

@@ -85,10 +85,10 @@ Trade-off: 10 in-scope sites the first run caught are now missed. All 10 were lu
 
 ## How this was run
 
-- VersionPilot code: branch `wave4/scan-fixes` at edafd21. Prompts version 1.4, griffe 2.5.0. Run on Dec 24, 2026.
+- VersionPilot code: branch `wave4/scan-fixes` at edafd21. A rerun on main at 452ea28 gave the same findings in all 43 cases. Prompts version 1.4, griffe 2.5.0. Run on Dec 24, 2026.
 - `python3 eval/benchmark/run_benchmark.py --mode no_key && python3 eval/benchmark/score_benchmark.py --mode no_key`, with clones and package downloads reused from the cache folder.
 - Versions: the newest release of the dataset's `from_version` series and the first release of its `to_version` series (for example numpy 1.26.4 to 2.0.0).
 - Matching: a finding matches a site when the file is the same and its line is inside the site's line range, give or take 2 lines.
 - GitHub's API was blocked from here (HTTP 403), so most cases only got PyPI's project description as release notes. That only affects the hints tier.
 - The fix 1 figure comes from rerunning the scan with imported-name following turned off and everything else the same. The first-run numbers are from main at f405237 (see this file's history).
-- Files: `raw_no_key.jsonl` (every finding per case), `scores_no_key.json` (all numbers, per case and per site), `false_alarm_review.json` (the 54 findings checked by hand).
+- Files: `raw_no_key.jsonl` (every finding per case) and `false_alarm_review.json` (the 54 findings checked by hand). `score_benchmark.py` makes `scores_no_key.json` (all numbers, per case and per site) from the raw file.

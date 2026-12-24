@@ -84,6 +84,7 @@ Measured on 43 real upgrades from 26 open-source projects (numpy 2, pandas 2, py
 | Findings that point at a real break | 10% | **40%** |
 
 - By kind of change: 89% of removed APIs found, 82% of renamed, 30% of deprecated, 27% of changed arguments.
+- What each fix changed, the score per package and what is still missed are in [the full results](eval/benchmark/results/RESULTS.md).
 - **Not measured yet:** the AI mode that reads release notes, and a comparison with a plain coding AI. Both need an AI key.
 - **Main limits:** changes described only in the release notes (such as SQLAlchemy 2.0's `select([...])`) need the AI mode. APIs that still exist but warn at run time, names a package only creates at run time, and behaviour changes (same name, different result) aren't caught. Methods on objects whose class can't be worked out, such as numpy arrays, are only reported as `possible`.
 
