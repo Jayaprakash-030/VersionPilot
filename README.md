@@ -88,13 +88,17 @@ This installs two commands: `versionpilot` (the CLI) and `versionpilot-mcp` (the
 Set these in your shell. The `versionpilot` CLI also reads a `.env` file in the folder you run it from.
 
 ```
-GITHUB_TOKEN=...             # needed for GitHub repo checks
-OPENAI_API_KEY=...           # needed for agent mode and exact breaking-line detection
-OPENAI_MODEL=gpt-5.4-nano    # optional; defaults to gpt-5.4-nano
+GITHUB_TOKEN=...                   # needed for GitHub repo checks
+
+# Optional: an LLM key for agent mode (OpenAI or Anthropic)
+VERSIONPILOT_LLM_PROVIDER=openai   # "openai" or "anthropic"
+VERSIONPILOT_LLM_API_KEY=...       # key for that provider
+VERSIONPILOT_LLM_MODEL=...         # optional; gpt-5.4-nano or claude-haiku-5-5 by default
 ```
 
 - **GITHUB_TOKEN:** without it, GitHub's API allows only 60 unauthenticated requests an hour, and a repo check can come back with no data and a risk level of Unknown. The CLI prints a warning when it is missing. Any personal access token with public read access works.
-- **OPENAI_API_KEY:** without it, agent mode falls back to its deterministic steps, and the MCP `check_upgrade` tool returns release-note hints and import locations instead of the exact lines that would break.
+- **LLM key (optional):** agent mode works without one: the critic uses fixed rules and the report comes from a template. With a key, those steps use the model you pick. If the `VERSIONPILOT_LLM_*` variables aren't set, VersionPilot falls back to `OPENAI_API_KEY` (and `OPENAI_MODEL`) or `ANTHROPIC_API_KEY`, whichever is set. Agent mode prints which provider and model it is using, or that it is running on its built-in rules.
+- **MCP server:** needs no LLM key; the AI in your editor does the judging (see below).
 
 ---
 
@@ -141,12 +145,20 @@ versionpilot https://github.com/psf/requests --mode agent --repo-path /path/to/r
 --mode basic|agent              # default: basic
 --config config/scoring_v1.yaml # scoring config (the bundled copy is used by default)
 --repo-path PATH                # local checkout for code-level scans in agent mode
---notes-file FILE               # local changelog or release notes for agent mode
 --output report.json            # default: artifacts/<run_id>.json
 --force                         # recompute even if the report already exists
 --json                          # print the report JSON to stdout
 --debug                         # full tracebacks on agent-mode failure
 ```
+
+### How release notes are read
+
+VersionPilot reads the notes for every release an upgrade crosses, not just the newest one. For a dependency pinned at `pydantic==1.10.13`, it collects the notes for every release from 1.10.14 up to the latest (or up to the target version you ask for in MCP mode), so a jump like 1.10 to 2.0 includes the releases in between.
+
+- **Sources, in order:** GitHub releases (up to 10 pages of 100), then changelog files such as `CHANGELOG`, `HISTORY` or `NEWS` (linked from PyPI or found in the repo), then a changelog link on another site, then version sections in the PyPI description. Each source only fills versions that are still missing.
+- **Version rules:** a range such as `>=1.10,<2` starts from its lowest allowed version. Package names are normalized the PyPI way, so `Typing_Extensions` and `typing-extensions` are the same package.
+- **Coverage:** each result lists the releases in the range, which ones had no notes (`versions_without_notes`) and which were left out to keep the notes short (`versions_truncated`).
+- **Breaking changes:** lines starting with `Breaking:` or `BREAKING CHANGE`, `feat!:`-style commits, and bullets under "Breaking changes" or "Deprecations" headings are all picked up. Deprecations become migration steps.
 
 ---
 
@@ -159,10 +171,29 @@ versionpilot https://github.com/psf/requests --mode agent --repo-path /path/to/r
 | `health_report` | Scores a local project's dependencies: outdated packages and known vulnerabilities |
 | `scan_project` | Lists dependencies with an upgrade waiting, ranked by how much code imports them |
 | `get_breaking_changes` | Breaking changes and deprecations in a package's release notes between two versions |
-| `check_upgrade` | Which lines of the project would break if a package moved to a target version |
-| `suggest_fix` | A before/after line for one breakage (reads the file, never edits it) |
+| `check_upgrade` | The evidence on which lines would break if a package moved to a target version |
+| `suggest_fix` | A before/after line for one breaking line, with the code around it (reads the file, never edits it) |
 
 It also has an `upgrade_plan` prompt that walks through upgrading one dependency with these tools.
+
+### Your coding agent's AI does the judging
+
+The MCP server needs no AI key of its own. VersionPilot gathers the evidence with plain code and the AI you already use in Claude Code or Cursor decides what breaks:
+
+- **Evidence pack:** `check_upgrade` returns the breaking changes and deprecations from the release notes for the version range, the API names they mention, an excerpt of the notes, and every line that imports or uses the package with the code around it. Lines that use an API the notes name are flagged. It also returns plain scores (version gap, counts and an upgrade risk) and short instructions telling the agent how to judge.
+- **Client's model, when available:** if the editor supports MCP sampling, VersionPilot asks the editor's own model to judge the lines and returns its answer in `breakages` (`judged_by: "client_model"`). If sampling isn't supported or fails, the tool returns the evidence pack and your agent judges from it.
+
+- **One answer shape:** every judge answers in the same shape: `file`, `line`, `old_api`, `reason`, `release_note_line` (the release-note line it relied on, copied from the evidence), `replacement` and `confidence`. `check_upgrade` returns it as `answer_schema`. VersionPilot drops any finding from the editor's model or its own LLM that points at a line it wasn't shown or doesn't cite a real release-note line, and lists what it dropped.
+
+`VERSIONPILOT_MCP_JUDGE` picks who judges:
+
+| Value | Who judges |
+|-------|------------|
+| `auto` (default) | The editor's model through sampling when it's offered, otherwise your agent from the evidence pack |
+| `agent` | Always your agent from the evidence pack; never sends a sampling request |
+| `server` | VersionPilot's own LLM key (the same `VERSIONPILOT_LLM_*` settings as agent mode) |
+
+`VERSIONPILOT_MCP_SAMPLING_TIMEOUT` sets how many seconds to wait for the editor's model (default 90).
 
 **Claude Code:**
 
@@ -182,7 +213,7 @@ claude mcp add versionpilot -- versionpilot-mcp
 }
 ```
 
-If `versionpilot-mcp` isn't on the editor's PATH, use the full path to it inside your virtual environment. Set `GITHUB_TOKEN` and `OPENAI_API_KEY` in the environment the editor starts the server with.
+If `versionpilot-mcp` isn't on the editor's PATH, use the full path to it inside your virtual environment. Set `GITHUB_TOKEN` in the environment the editor starts the server with. No AI key is needed unless you set `VERSIONPILOT_MCP_JUDGE=server`.
 
 ---
 
@@ -191,21 +222,24 @@ If `versionpilot-mcp` isn't on the editor's PATH, use the full path to it inside
 ### LangGraph graph (agent mode)
 
 ```
-START → planner_node → evidence_node → scoring_node → critic_node
-                                            ↑               ↓
-                                       recovery_node   [pass/fail]
-                                                            ↓
-                                                       report_node → END
+START → evidence_node → scoring_node → critic_node
+             ↑                              ↓
+        recovery_node ←── [fail] ──── [pass/fail]
+                                            ↓ [pass, retries used up, or a retry can't help]
+                                       report_node → END
 ```
+
+Five nodes. Every run does the full check.
 
 | Node | Type | Responsibility |
 |------|------|---------------|
-| `planner_node` | LLM | Decides analysis strategy (full vs lightweight) |
 | `evidence_node` | Deterministic | Runs all tools, auto-clones repo, tracks provenance |
 | `scoring_node` | Deterministic | Computes health score from collected signals |
-| `critic_node` | LLM | Validates consistency, flags suspicious results |
-| `recovery_node` | Deterministic | Degrades confidence, increments retry count |
-| `report_node` | LLM | Synthesizes grounded final report (no hallucination) |
+| `critic_node` | LLM (rules without a key) | Validates consistency, flags suspicious results |
+| `recovery_node` | Deterministic | Clears the failed lookups, lowers confidence, sends the run back to `evidence_node` to collect the data again (at most twice) |
+| `report_node` | LLM (template without a key) | Writes the grounded final report; keeps each LLM field only when it matches the evidence |
+
+Recovery is skipped when a retry can't help: a URL that isn't a GitHub repository link, or a repository GitHub says doesn't exist (or is private).
 
 ---
 
@@ -226,26 +260,29 @@ app/
 ├── analysis/           Phase 2 differentiator tools
 │   ├── deprecated_api_scanner.py  AST scanner for deprecated symbols
 │   ├── changelog_analyzer.py      regex parser for breaking changes
-│   ├── release_notes_fetcher.py   fetch GitHub releases or PyPI descriptions
+│   ├── release_notes_fetcher.py   release notes for every version in an upgrade range
 │   └── migration_planner.py       ordered migration steps from findings
 ├── agents/             LangGraph multi-agent system
 │   ├── graph.py             StateGraph + conditional edges + run_graph()
 │   ├── state.py             VersionPilotState TypedDict
-│   ├── planner_node.py
 │   ├── evidence_node.py
 │   ├── scoring_node.py
 │   ├── critic_node.py
 │   ├── recovery_node.py
 │   ├── report_node.py
 │   ├── migration_filter.py  dedupes and confirms migration recommendations
-│   └── llm_client.py        OpenAI Responses API wrapper
+│   └── llm_client.py        LLM client for OpenAI or Anthropic
 ├── tools/              LangGraph tool wrappers
 │   ├── tool_registry.py     wraps all modules as callable tools + clone_repo
 │   └── rules_extractor.py   LLM extracts deprecation rules from release notes
 ├── mcp_server/         read-only MCP server (versionpilot-mcp)
 │   ├── server.py            stdio server, tool and prompt registration
-│   ├── tools.py             the five MCP tools
-│   └── project.py           safe project-path and file resolution
+│   ├── tools.py             the five MCP tools (no AI key needed)
+│   ├── judging.py           evidence pack, who judges, sampling requests and reply checks
+│   ├── sampling.py          asks the editor's own model through MCP sampling
+│   └── project.py           safe project-path and file resolution, usage sites
+├── prompts.py          every LLM prompt and judging instruction, with PROMPTS_VERSION
+├── breakage_schema.py  the shared breakage answer shape and its checks
 ├── local_scan.py       local-folder analysis (versionpilot with a folder target)
 └── main.py             CLI entry point (versionpilot)
 
@@ -330,15 +367,14 @@ pytest tests/unit -v   # unit only
 
 ## LLM Configuration
 
-OpenAI is accessed through the Responses API.
+VersionPilot works with OpenAI (through the Responses API) or Anthropic (through the Messages API). Pick one with `VERSIONPILOT_LLM_PROVIDER`, `VERSIONPILOT_LLM_API_KEY` and, optionally, `VERSIONPILOT_LLM_MODEL` (see [Keys](#keys)).
 
-Default model in `app/agents/llm_client.py`:
+| Provider | Default model |
+|---|---|
+| `openai` | `gpt-5.4-nano` |
+| `anthropic` | `claude-haiku-5-5` |
 
-```text
-gpt-5.4-nano
-```
-
-All LLM nodes have deterministic fallbacks — agent mode degrades gracefully when credentials are unavailable.
+All LLM steps have deterministic fallbacks, so agent mode still finishes when no key is set. In MCP mode the editor's own AI does the judging by default, so no key is needed there.
 
 ---
 
@@ -368,10 +404,11 @@ All LLM nodes have deterministic fallbacks — agent mode degrades gracefully wh
 ## Known Limitations
 
 - `dependency_parser` discovers nested `requirements.txt` and `pyproject.toml` files, but does not yet parse `setup.py`, `setup.cfg`, `Pipfile`, lockfiles, or non-Python manifests.
-- Release notes are fetched for the **latest PyPI version**, not the version pinned in requirements. Deprecation findings may include symbols not relevant until the user actually upgrades.
+- An unpinned dependency (or a rule with no lower bound, such as `<3`) has no starting version, so only the latest release's notes are read.
+- Very long ranges are trimmed to about 30,000 characters of notes; the trimmed releases are listed in `versions_truncated`.
 - Auto-clone uses `--depth=1` (sufficient for AST scanning, no full git history).
 - Deprecated API scanning does not resolve symbols introduced only through wildcard imports such as `from package import *`.
-- Release notes only reach back over a package's newest 30 GitHub releases, so changes in older majors can be missed (for example, pydantic 1.10 to 2.0).
+- GitHub releases are read up to 10 pages (1,000 releases); older ones come from changelog files or PyPI when those have them.
 - A local folder runs in basic mode only; agent mode needs a GitHub URL.
 - npm / non-Python ecosystems not yet supported.
 

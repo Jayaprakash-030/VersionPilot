@@ -8,7 +8,7 @@ HealthReport that the CLI and agents turn into output.
 
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from typing import Any, Dict, List
 
 
@@ -54,14 +54,19 @@ class DependencySpec:
     """One dependency as written in a requirements or pyproject file.
 
     Attributes:
-        name: Package name, for example "requests".
-        version: The version text after the first operator, for example
-            "2.31.0" from "requests==2.31.0". For ranges such as ">=2.0" it is
-            the bound ("2.0"), not an installed version. None when no version
-            was given.
+        name: Package name, normalized the way PyPI does it (PEP 503):
+            lower case, with runs of "-", "_" and "." turned into one "-".
+            "Typing_Extensions" becomes "typing-extensions".
+        version: One version to compare against PyPI: the pin for
+            "requests==2.31.0" ("2.31.0"), or the lowest version a range
+            allows, so ">=2.0,<3" gives "2.0". It is not an installed version.
+            None when nothing is given or the rule has no lower bound ("<3").
+        specifier: The full version rule, cleaned up, for example
+            ">=2.0,<3" or "!=1.5". None when no rule was given.
     """
     name: str
     version: str | None = None
+    specifier: str | None = None
 
 
 @dataclass(frozen=True)
@@ -117,6 +122,12 @@ class HealthReport:
         failed_reasons: Error message for each failed step, keyed by step name.
         data_completeness: Share of evidence collected, from 0.0 to 1.0.
         confidence_score: How much to trust the result, from 0.0 to 1.0.
+        permanent_failure: True when running again cannot help, because the
+            URL is not a GitHub repository link or GitHub says the repository
+            does not exist (or is private).
+        transient_failed_steps: The failed steps whose error was a passing
+            network problem (timeout, dropped connection, rate limit or
+            server error), so running again could help.
     """
     run_id: str
     repo_url: str
@@ -131,6 +142,8 @@ class HealthReport:
     failed_reasons: Dict[str, str]
     data_completeness: float
     confidence_score: float
+    permanent_failure: bool = False
+    transient_failed_steps: List[str] = field(default_factory=list)
 
     def to_dict(self) -> Dict[str, Any]:
         """Turn this report, nested records included, into a plain dictionary for JSON output."""

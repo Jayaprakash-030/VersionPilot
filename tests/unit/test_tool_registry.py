@@ -6,6 +6,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from app.tools.tool_registry import ToolRegistry
+from app.tools import tool_registry as tool_registry_module
 
 
 # ---------------------------------------------------------------------------
@@ -57,10 +58,29 @@ class TestRunV1Pipeline:
         assert result["repo_metrics"]["stars"] == 100
         assert result["dependency_metrics"]["total_dependencies"] == 10
         assert result["security_metrics"]["critical"] == 0
+        assert result["failed_reasons"] == {}
+        assert result["permanent_failure"] is False
         assert result["breakdown"]["activity_score"] == 80.0
         assert result["failed_steps"] == []
         assert result["data_completeness"] == 1.0
         assert result["confidence_score"] == 0.9
+
+    def test_passes_failed_reasons_and_permanent_failure(self):
+        from dataclasses import replace
+
+        report = replace(
+            _make_health_report(),
+            failed_steps=["github_data_collector"],
+            failed_reasons={"github_data_collector": "Repository not found on GitHub: test/repo"},
+            permanent_failure=True,
+        )
+        with patch("app.tools.tool_registry.run_pipeline", return_value=report):
+            result = ToolRegistry().run_v1_pipeline("https://github.com/test/repo")
+
+        assert result["failed_reasons"] == {
+            "github_data_collector": "Repository not found on GitHub: test/repo"
+        }
+        assert result["permanent_failure"] is True
 
     def test_pipeline_error_returns_error_status(self):
         registry = ToolRegistry()
@@ -324,3 +344,24 @@ class TestGenerateMigrationPlan:
 
         assert result["status"] == "error"
         assert "planner crashed" in result["error"]
+
+
+class TestListDependencies:
+    def test_returns_names_and_versions(self):
+        from app.core.models import DependencySpec
+        specs = [DependencySpec(name="requests", version="2.31.0"), DependencySpec(name="rich", version=None)]
+        with patch("app.tools.tool_registry.fetch_dependencies", return_value=specs):
+            result = ToolRegistry().list_dependencies("https://github.com/org/repo")
+        assert result == {
+            "status": "ok",
+            "dependencies": [
+                {"name": "requests", "version": "2.31.0"},
+                {"name": "rich", "version": None},
+            ],
+        }
+
+    def test_old_name_is_gone(self):
+        assert not hasattr(ToolRegistry, "fetch_dependency_names")
+
+    def test_unused_timestamp_helper_is_gone(self):
+        assert not hasattr(tool_registry_module, "_now_iso")

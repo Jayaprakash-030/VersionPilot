@@ -7,27 +7,24 @@ dict with "status" "ok" or "error". Its main user is app/agents/evidence_node.py
 """
 from __future__ import annotations
 
+import os
+import shutil
 import subprocess
 import tempfile
-from datetime import datetime, timezone
 from typing import Any
 
 from app.analysis.changelog_analyzer import ChangelogAnalyzer
 from app.core.dependency_parser import fetch_dependencies
 from app.analysis.deprecated_api_scanner import DeprecatedAPIScanner
 from app.analysis.migration_planner import MigrationPlanner
-from app.core.pipeline import run_pipeline
+from app.core.github_client import GitHubClientError, parse_repo_url
+from app.core.pipeline import is_transient_error, run_pipeline
 from app.analysis.release_notes_fetcher import (
     fetch_release_notes as _fetch_release_notes,
 )
 from app.analysis.release_notes_fetcher import (
     fetch_dependency_release_notes as _fetch_dep_release_notes,
 )
-
-
-def _now_iso() -> str:
-    """Return the current UTC time as an ISO-8601 timestamp string."""
-    return datetime.now(timezone.utc).isoformat()
 
 
 class ToolRegistry:
@@ -50,29 +47,57 @@ class ToolRegistry:
     # ------------------------------------------------------------------
 
     def clone_repo(self, repo_url: str) -> dict[str, Any]:
-        """Shallow-clone a repo to a temp directory so its code can be scanned.
+        """Shallow-clone a GitHub repo to a temp directory so its code can be scanned.
 
         Shallow means only the latest commit is downloaded (``git clone
-        --depth=1``). Needs git installed and gives up after 120 seconds.
+        --depth=1``). Only a link that parse_repo_url accepts is cloned, and
+        always as the plain https://github.com/<owner>/<repo> address, so a
+        GitLab link, a local path or anything git would read as an option is
+        refused without running git. The address goes after ``--`` and git
+        is told never to ask for a password (GIT_TERMINAL_PROMPT=0), so a
+        private repo fails at once instead of waiting. Needs git installed
+        and gives up after 120 seconds.
 
         Returns ``{"status": "ok", "repo_path": "<tmp_dir>"}`` on success,
-        or ``{"status": "error", "error": "<message>"}`` on failure.
-        The caller is responsible for deleting the temp directory; the
-        evidence node does this after the deprecated API scan.
+        or ``{"status": "error", "error": "<message>", "transient": bool}``
+        on failure, where transient says whether trying again could help
+        (a timeout or a network error, not a bad link or a missing repo).
+        On success the caller is responsible for deleting the temp directory;
+        the evidence node does this after the deprecated API scan. On failure
+        the temp directory is deleted here, so nothing is left behind.
         """
+        try:
+            ref = parse_repo_url(repo_url)
+        except GitHubClientError as exc:
+            return {"status": "error", "error": str(exc), "transient": False}
+        clone_url = f"https://github.com/{ref.owner}/{ref.repo}"
+
+        tmp_dir: str | None = None
         try:
             tmp_dir = tempfile.mkdtemp(prefix="versionpilot-")
             result = subprocess.run(
-                ["git", "clone", "--depth=1", repo_url, tmp_dir],
+                ["git", "clone", "--depth=1", "--", clone_url, tmp_dir],
                 capture_output=True,
                 text=True,
                 timeout=120,
+                env={**os.environ, "GIT_TERMINAL_PROMPT": "0"},
             )
             if result.returncode != 0:
-                return {"status": "error", "error": result.stderr.strip()}
+                shutil.rmtree(tmp_dir, ignore_errors=True)
+                stderr = result.stderr.strip()
+                return {
+                    "status": "error",
+                    "error": stderr,
+                    "transient": _git_error_is_transient(stderr),
+                }
             return {"status": "ok", "repo_path": tmp_dir}
         except Exception as exc:
-            return {"status": "error", "error": str(exc)}
+            if tmp_dir:
+                shutil.rmtree(tmp_dir, ignore_errors=True)
+            transient = isinstance(
+                exc, (subprocess.TimeoutExpired, TimeoutError, ConnectionError)
+            )
+            return {"status": "error", "error": str(exc), "transient": transient}
 
     # ------------------------------------------------------------------
     # V1 pipeline
@@ -94,7 +119,11 @@ class ToolRegistry:
         Returns:
             On success: run_id, health_score, risk_level, repo_metrics,
             dependency_metrics, security_metrics, breakdown, failed_steps,
-            data_completeness and confidence_score.
+            failed_reasons (the error message for each failed step),
+            permanent_failure (True when a retry cannot help, such as a
+            repository GitHub does not know), transient_failed_steps (the
+            failed steps a retry could fix), data_completeness and
+            confidence_score.
         """
         try:
             report = run_pipeline(repo_url=repo_url, config_path=config_path)
@@ -127,6 +156,9 @@ class ToolRegistry:
                     "security_score": report.breakdown.security_score,
                 },
                 "failed_steps": list(report.failed_steps),
+                "failed_reasons": dict(report.failed_reasons),
+                "permanent_failure": report.permanent_failure,
+                "transient_failed_steps": list(report.transient_failed_steps),
                 "data_completeness": report.data_completeness,
                 "confidence_score": report.confidence_score,
             }
@@ -149,8 +181,10 @@ class ToolRegistry:
         rules_source says "no_rules_extracted" instead of "dynamic".
 
         Returns:
-            On success: rules_source, finding_count and findings (each a
-            dict). On failure the dict also carries rules_source.
+            On success: rules_source, finding_count, findings (each a dict)
+            and skipped_files (files that could not be read or parsed, such
+            as a very deeply nested one). On failure the dict also carries
+            rules_source.
         """
         effective_rules = rules if rules is not None else {}
         rules_source = "dynamic" if effective_rules else "no_rules_extracted"
@@ -162,6 +196,7 @@ class ToolRegistry:
                 "rules_source": rules_source,
                 "finding_count": len(findings),
                 "findings": [f.to_dict() for f in findings],
+                "skipped_files": list(scanner.skipped_files),
             }
         except Exception as exc:
             return {
@@ -174,7 +209,7 @@ class ToolRegistry:
     # Dependency name list (needed for per-dependency release notes)
     # ------------------------------------------------------------------
 
-    def fetch_dependency_names(self, repo_url: str) -> dict[str, Any]:
+    def list_dependencies(self, repo_url: str) -> dict[str, Any]:
         """Return the dependencies parsed from the repo's files, each with its name and version.
 
         Uses dependency_parser.fetch_dependencies, which downloads the repo's
@@ -183,7 +218,9 @@ class ToolRegistry:
 
         Returns:
             On success: "dependencies", a list of {"name", "version"} dicts
-            (version is None when the package is not pinned).
+            (version is None when the package is not pinned). On failure the
+            dict also says whether the error was "transient" (a network
+            problem a retry could fix).
         """
         try:
             specs = fetch_dependencies(repo_url)
@@ -194,7 +231,11 @@ class ToolRegistry:
                 ],  # version may be None if unpinned,
             }
         except Exception as exc:
-            return {"status": "error", "error": str(exc)}
+            return {
+                "status": "error",
+                "error": str(exc),
+                "transient": is_transient_error(exc),
+            }
 
     # ------------------------------------------------------------------
     # Release notes fetcher
@@ -281,3 +322,30 @@ class ToolRegistry:
             return {"status": "ok", **result}
         except Exception as exc:
             return {"status": "error", "error": str(exc)}
+
+
+# Phrases in git's error output that point to a network problem rather than
+# a bad or missing repository.
+_TRANSIENT_GIT_MARKERS = (
+    "could not resolve host",
+    "connection timed out",
+    "connection reset",
+    "connection refused",
+    "operation timed out",
+    "failed to connect",
+    "early eof",
+    "rpc failed",
+    "the remote end hung up unexpectedly",
+    "http 429",
+    "error: 429",
+    "error: 500",
+    "error: 502",
+    "error: 503",
+    "error: 504",
+)
+
+
+def _git_error_is_transient(stderr: str) -> bool:
+    """Return True when git's error output points to a network problem a retry could fix."""
+    text = stderr.casefold()
+    return any(marker in text for marker in _TRANSIENT_GIT_MARKERS)

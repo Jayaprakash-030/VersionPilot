@@ -14,9 +14,32 @@ and scan_python_source.
 from __future__ import annotations
 
 import ast
+import io
+import os
+import tokenize
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, Dict, Iterable, List
+
+# Folders that hold other people's code or build output, not the project's own code.
+SKIPPED_DIR_NAMES = frozenset(
+    {
+        "venv",
+        "env",
+        "virtualenv",
+        "site-packages",
+        "node_modules",
+        "__pycache__",
+        "build",
+        "dist",
+        "htmlcov",
+    }
+)
+
+
+# Files larger than this are skipped: hand-written code is far smaller, and
+# parsing a huge generated file can take minutes or run out of memory.
+MAX_SCAN_FILE_BYTES = 2_000_000
 
 
 @dataclass(frozen=True)
@@ -59,9 +82,19 @@ class DeprecatedAPIScanner:
     def __init__(self, rules: Dict[str, Any] | None = None) -> None:
         """Store the rules to check against; with no rules (or an empty dict) nothing is ever flagged."""
         self.rules = rules if rules is not None else {}
+        self.skipped_files: List[str] = []
 
     def scan_repository_path(self, repo_path: str) -> List[DeprecatedAPIFinding]:
-        """Scan every .py file under a folder, including subfolders, and return all findings.
+        """Scan the project's own .py files under a folder, including subfolders, and return all findings.
+
+        Folders that are not the project's own code are skipped: virtual
+        environments (any folder holding a pyvenv.cfg file, plus names like
+        "venv" and "env"), hidden folders such as ".git" or ".venv",
+        "site-packages", "node_modules", "__pycache__", build output ("build",
+        "dist", "*.egg-info") and similar. A file that cannot be read, is
+        larger than MAX_SCAN_FILE_BYTES, or is nested too deeply for Python's
+        parser is skipped and its path added to ``skipped_files``, so one bad
+        file does not stop the scan.
 
         Args:
             repo_path: Path to a local copy of the project.
@@ -70,31 +103,75 @@ class DeprecatedAPIScanner:
             A list of DeprecatedAPIFinding, one per deprecated name per line.
 
         Raises:
-            DeprecatedAPIScannerError: If the path does not exist or is not a
-                folder, or a file cannot be read.
+            DeprecatedAPIScannerError: If the path does not exist or is not a folder.
         """
         root = Path(repo_path)
         if not root.exists() or not root.is_dir():
             raise DeprecatedAPIScannerError(f"Invalid repository path: {repo_path}")
 
+        self.skipped_files = []
         findings: List[DeprecatedAPIFinding] = []
-        for file_path in root.rglob("*.py"):
-            findings.extend(self.scan_python_file(str(file_path)))
+        for file_path in self._iter_project_python_files(root):
+            try:
+                if file_path.stat().st_size > MAX_SCAN_FILE_BYTES:
+                    self.skipped_files.append(str(file_path))
+                    continue
+                findings.extend(self.scan_python_file(str(file_path)))
+            except (DeprecatedAPIScannerError, OSError, RecursionError, MemoryError):
+                # A file too deeply nested for Python's parser (RecursionError
+                # or MemoryError) is skipped like an unreadable one.
+                self.skipped_files.append(str(file_path))
         return findings
 
+    @staticmethod
+    def _is_skipped_dir(path: Path) -> bool:
+        """Return True for a folder that should not be scanned (hidden, a virtual environment, build output, ...)."""
+        name = path.name
+        if name.startswith(".") or name in SKIPPED_DIR_NAMES or name.endswith(".egg-info"):
+            return True
+        return (path / "pyvenv.cfg").is_file()
+
+    def _iter_project_python_files(self, root: Path) -> Iterable[Path]:
+        """Walk the folder tree in a stable order and yield .py files, pruning skipped folders without entering them."""
+        for current, dir_names, file_names in os.walk(root):
+            current_path = Path(current)
+            dir_names[:] = sorted(d for d in dir_names if not self._is_skipped_dir(current_path / d))
+            for file_name in sorted(file_names):
+                if file_name.endswith(".py"):
+                    yield current_path / file_name
+
     def scan_python_file(self, file_path: str) -> List[DeprecatedAPIFinding]:
-        """Read one Python file (as UTF-8) and scan its text with scan_python_source.
+        """Read one Python file and scan its text with scan_python_source.
+
+        The file's encoding is taken from its "# -*- coding: ... -*-" line or
+        byte-order mark when it has one, as Python itself does, and is UTF-8
+        otherwise. Bytes that do not fit that encoding (for example an old
+        Latin-1 file with no coding line) are replaced rather than failing,
+        so the rest of the file is still scanned.
 
         Raises:
             DeprecatedAPIScannerError: If the file cannot be opened or read.
         """
         path = Path(file_path)
         try:
-            source = path.read_text(encoding="utf-8")
+            raw = path.read_bytes()
         except OSError as exc:
             raise DeprecatedAPIScannerError(f"Failed to read file: {file_path}") from exc
 
-        return self.scan_python_source(source, file_path)
+        return self.scan_python_source(self._decode_source(raw), file_path)
+
+    @staticmethod
+    def _decode_source(raw: bytes) -> str:
+        """Turn a Python file's bytes into text, using its declared encoding and replacing undecodable bytes."""
+        try:
+            encoding, _ = tokenize.detect_encoding(io.BytesIO(raw).readline)
+        except SyntaxError:
+            encoding = "utf-8"
+        try:
+            text = raw.decode(encoding, errors="replace")
+        except LookupError:
+            text = raw.decode("utf-8", errors="replace")
+        return text.lstrip("\ufeff")
 
     def scan_python_source(self, source: str, file_path: str = "<memory>") -> List[DeprecatedAPIFinding]:
         """Check Python source text against the rules and return one finding per deprecated name per line.
@@ -113,7 +190,7 @@ class DeprecatedAPIScanner:
         """
         try:
             tree = ast.parse(source)
-        except SyntaxError:
+        except (SyntaxError, ValueError):
             return []
 
         symbol_uses = list(self._extract_symbol_uses(tree))
@@ -148,10 +225,10 @@ class DeprecatedAPIScanner:
 
         Three kinds of use are reported: ``import x`` gives "x";
         ``from x import y`` gives "x.y"; and an attribute chain such as
-        ``np.foo.bar`` gives "numpy.foo.bar" when ``np`` came from a plain
-        ``import`` statement. Attribute chains whose first name was not
-        imported that way (for example a name from ``from x import y``) are
-        skipped.
+        ``np.foo.bar`` gives "numpy.foo.bar" when ``np`` came from an import.
+        That includes ``from pkg import mod`` followed by ``mod.old_func()``,
+        which gives "pkg.mod.old_func". Attribute chains whose first name was
+        not imported (a local variable, say) are skipped.
         """
         module_bindings = self._extract_module_bindings(tree)
 
@@ -178,10 +255,13 @@ class DeprecatedAPIScanner:
                     yield f"{normalized}{separator}{remainder}", node.lineno
 
     def _extract_module_bindings(self, tree: ast.AST) -> Dict[str, str]:
-        """Map each name that a plain ``import`` statement creates to the module it stands for.
+        """Map each name an import creates to the full dotted name it stands for.
 
         ``import numpy as np`` maps "np" to "numpy", ``import os.path`` maps
-        "os" to "os". ``from ... import`` statements are not included.
+        "os" to "os", and ``from pkg import mod as m`` maps "m" to "pkg.mod"
+        (mod may be a submodule, a class or a function; all are mapped the
+        same way). Relative imports (``from . import x``) and ``import *``
+        are left out, since the package they come from is not known here.
         """
         bindings: Dict[str, str] = {}
         for node in ast.walk(tree):
@@ -192,6 +272,11 @@ class DeprecatedAPIScanner:
                     else:
                         root = alias.name.split(".", maxsplit=1)[0]
                         bindings[root] = root
+            elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
+                for alias in node.names:
+                    if alias.name == "*":
+                        continue
+                    bindings[alias.asname or alias.name] = f"{node.module}.{alias.name}"
         return bindings
 
     def _attribute_to_str(self, node: ast.Attribute) -> str | None:

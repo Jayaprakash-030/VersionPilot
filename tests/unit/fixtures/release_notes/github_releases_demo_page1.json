@@ -1,0 +1,702 @@
+[
+ {
+  "tag_name": "v3.1.0",
+  "name": "v3.1.0",
+  "draft": false,
+  "prerelease": false,
+  "body": "Latest feature release."
+ },
+ {
+  "tag_name": "v3.0.97",
+  "name": "v3.0.97",
+  "draft": false,
+  "prerelease": false,
+  "body": "Patch 97 for 3.0."
+ },
+ {
+  "tag_name": "v3.0.96",
+  "name": "v3.0.96",
+  "draft": false,
+  "prerelease": false,
+  "body": "Patch 96 for 3.0."
+ },
+ {
+  "tag_name": "v3.0.95",
+  "name": "v3.0.95",
+  "draft": false,
+  "prerelease": false,
+  "body": "Patch 95 for 3.0."
+ },
+ {
+  "tag_name": "v3.0.94",
+  "name": "v3.0.94",
+  "draft": false,
+  "prerelease": false,
+  "body": "Patch 94 for 3.0."
+ },
+ {
+  "tag_name": "v3.0.93",
+  "name": "v3.0.93",
+  "draft": false,
+  "prerelease": false,
+  "body": "Patch 93 for 3.0."
+ },
+ {
+  "tag_name": "v3.0.92",
+  "name": "v3.0.92",
+  "draft": false,
+  "prerelease": false,
+  "body": "Patch 92 for 3.0."
+ },
+ {
+  "tag_name": "v3.0.91",
+  "name": "v3.0.91",
+  "draft": false,
+  "prerelease": false,
+  "body": "Patch 91 for 3.0."
+ },
+ {
+  "tag_name": "v3.0.90",
+  "name": "v3.0.90",
+  "draft": false,
+  "prerelease": false,
+  "body": "Patch 90 for 3.0."
+ },
+ {
+  "tag_name": "v3.0.89",
+  "name": "v3.0.89",
+  "draft": false,
+  "prerelease": false,
+  "body": "Patch 89 for 3.0."
+ },
+ {
+  "tag_name": "v3.0.88",
+  "name": "v3.0.88",
+  "draft": false,
+  "prerelease": false,
+  "body": "Patch 88 for 3.0."
+ },
+ {
+  "tag_name": "v3.0.87",
+  "name": "v3.0.87",
+  "draft": false,
+  "prerelease": false,
+  "body": "Patch 87 for 3.0."
+ },
+ {
+  "tag_name": "v3.0.86",
+  "name": "v3.0.86",
+  "draft": false,
+  "prerelease": false,
+  "body": "Patch 86 for 3.0."
+ },
+ {
+  "tag_name": "v3.0.85",
+  "name": "v3.0.85",
+  "draft": false,
+  "prerelease": false,
+  "body": "Patch 85 for 3.0."
+ },
+ {
+  "tag_name": "v3.0.84",
+  "name": "v3.0.84",
+  "draft": false,
+  "prerelease": false,
+  "body": "Patch 84 for 3.0."
+ },
+ {
+  "tag_name": "v3.0.83",
+  "name": "v3.0.83",
+  "draft": false,
+  "prerelease": false,
+  "body": "Patch 83 for 3.0."
+ },
+ {
+  "tag_name": "v3.0.82",
+  "name": "v3.0.82",
+  "draft": false,
+  "prerelease": false,
+  "body": "Patch 82 for 3.0."
+ },
+ {
+  "tag_name": "v3.0.81",
+  "name": "v3.0.81",
+  "draft": false,
+  "prerelease": false,
+  "body": "Patch 81 for 3.0."
+ },
+ {
+  "tag_name": "v3.0.80",
+  "name": "v3.0.80",
+  "draft": false,
+  "prerelease": false,
+  "body": "Patch 80 for 3.0."
+ },
+ {
+  "tag_name": "v3.0.79",
+  "name": "v3.0.79",
+  "draft": false,
+  "prerelease": false,
+  "body": "Patch 79 for 3.0."
+ },
+ {
+  "tag_name": "v3.0.78",
+  "name": "v3.0.78",
+  "draft": false,
+  "prerelease": false,
+  "body": "Patch 78 for 3.0."
+ },
+ {
+  "tag_name": "v3.0.77",
+  "name": "v3.0.77",
+  "draft": false,
+  "prerelease": false,
+  "body": "Patch 77 for 3.0."
+ },
+ {
+  "tag_name": "v3.0.76",
+  "name": "v3.0.76",
+  "draft": false,
+  "prerelease": false,
+  "body": "Patch 76 for 3.0."
+ },
+ {
+  "tag_name": "v3.0.75",
+  "name": "v3.0.75",
+  "draft": false,
+  "prerelease": false,
+  "body": "Patch 75 for 3.0."
+ },
+ {
+  "tag_name": "v3.0.74",
+  "name": "v3.0.74",
+  "draft": false,
+  "prerelease": false,
+  "body": "Patch 74 for 3.0."
+ },
+ {
+  "tag_name": "v3.0.73",
+  "name": "v3.0.73",
+  "draft": false,
+  "prerelease": false,
+  "body": "Patch 73 for 3.0."
+ },
+ {
+  "tag_name": "v3.0.72",
+  "name": "v3.0.72",
+  "draft": false,
+  "prerelease": false,
+  "body": "Patch 72 for 3.0."
+ },
+ {
+  "tag_name": "v3.0.71",
+  "name": "v3.0.71",
+  "draft": false,
+  "prerelease": false,
+  "body": "Patch 71 for 3.0."
+ },
+ {
+  "tag_name": "v3.0.70",
+  "name": "v3.0.70",
+  "draft": false,
+  "prerelease": false,
+  "body": "Patch 70 for 3.0."
+ },
+ {
+  "tag_name": "v3.0.69",
+  "name": "v3.0.69",
+  "draft": false,
+  "prerelease": false,
+  "body": "Patch 69 for 3.0."
+ },
+ {
+  "tag_name": "v3.0.68",
+  "name": "v3.0.68",
+  "draft": false,
+  "prerelease": false,
+  "body": "Patch 68 for 3.0."
+ },
+ {
+  "tag_name": "v3.0.67",
+  "name": "v3.0.67",
+  "draft": false,
+  "prerelease": false,
+  "body": "Patch 67 for 3.0."
+ },
+ {
+  "tag_name": "v3.0.66",
+  "name": "v3.0.66",
+  "draft": false,
+  "prerelease": false,
+  "body": "Patch 66 for 3.0."
+ },
+ {
+  "tag_name": "v3.0.65",
+  "name": "v3.0.65",
+  "draft": false,
+  "prerelease": false,
+  "body": "Patch 65 for 3.0."
+ },
+ {
+  "tag_name": "v3.0.64",
+  "name": "v3.0.64",
+  "draft": false,
+  "prerelease": false,
+  "body": "Patch 64 for 3.0."
+ },
+ {
+  "tag_name": "v3.0.63",
+  "name": "v3.0.63",
+  "draft": false,
+  "prerelease": false,
+  "body": "Patch 63 for 3.0."
+ },
+ {
+  "tag_name": "v3.0.62",
+  "name": "v3.0.62",
+  "draft": false,
+  "prerelease": false,
+  "body": "Patch 62 for 3.0."
+ },
+ {
+  "tag_name": "v3.0.61",
+  "name": "v3.0.61",
+  "draft": false,
+  "prerelease": false,
+  "body": "Patch 61 for 3.0."
+ },
+ {
+  "tag_name": "v3.0.60",
+  "name": "v3.0.60",
+  "draft": false,
+  "prerelease": false,
+  "body": "Patch 60 for 3.0."
+ },
+ {
+  "tag_name": "v3.0.59",
+  "name": "v3.0.59",
+  "draft": false,
+  "prerelease": false,
+  "body": "Patch 59 for 3.0."
+ },
+ {
+  "tag_name": "v3.0.58",
+  "name": "v3.0.58",
+  "draft": false,
+  "prerelease": false,
+  "body": "Patch 58 for 3.0."
+ },
+ {
+  "tag_name": "v3.0.57",
+  "name": "v3.0.57",
+  "draft": false,
+  "prerelease": false,
+  "body": "Patch 57 for 3.0."
+ },
+ {
+  "tag_name": "v3.0.56",
+  "name": "v3.0.56",
+  "draft": false,
+  "prerelease": false,
+  "body": "Patch 56 for 3.0."
+ },
+ {
+  "tag_name": "v3.0.55",
+  "name": "v3.0.55",
+  "draft": false,
+  "prerelease": false,
+  "body": "Patch 55 for 3.0."
+ },
+ {
+  "tag_name": "v3.0.54",
+  "name": "v3.0.54",
+  "draft": false,
+  "prerelease": false,
+  "body": "Patch 54 for 3.0."
+ },
+ {
+  "tag_name": "v3.0.53",
+  "name": "v3.0.53",
+  "draft": false,
+  "prerelease": false,
+  "body": "Patch 53 for 3.0."
+ },
+ {
+  "tag_name": "v3.0.52",
+  "name": "v3.0.52",
+  "draft": false,
+  "prerelease": false,
+  "body": "Patch 52 for 3.0."
+ },
+ {
+  "tag_name": "v3.0.51",
+  "name": "v3.0.51",
+  "draft": false,
+  "prerelease": false,
+  "body": "Patch 51 for 3.0."
+ },
+ {
+  "tag_name": "v3.0.50",
+  "name": "v3.0.50",
+  "draft": false,
+  "prerelease": false,
+  "body": "Patch 50 for 3.0."
+ },
+ {
+  "tag_name": "v3.0.49",
+  "name": "v3.0.49",
+  "draft": false,
+  "prerelease": false,
+  "body": "Patch 49 for 3.0."
+ },
+ {
+  "tag_name": "v3.0.48",
+  "name": "v3.0.48",
+  "draft": false,
+  "prerelease": false,
+  "body": "Patch 48 for 3.0."
+ },
+ {
+  "tag_name": "v3.0.47",
+  "name": "v3.0.47",
+  "draft": false,
+  "prerelease": false,
+  "body": "Patch 47 for 3.0."
+ },
+ {
+  "tag_name": "v3.0.46",
+  "name": "v3.0.46",
+  "draft": false,
+  "prerelease": false,
+  "body": "Patch 46 for 3.0."
+ },
+ {
+  "tag_name": "v3.0.45",
+  "name": "v3.0.45",
+  "draft": false,
+  "prerelease": false,
+  "body": "Patch 45 for 3.0."
+ },
+ {
+  "tag_name": "v3.0.44",
+  "name": "v3.0.44",
+  "draft": false,
+  "prerelease": false,
+  "body": "Patch 44 for 3.0."
+ },
+ {
+  "tag_name": "v3.0.43",
+  "name": "v3.0.43",
+  "draft": false,
+  "prerelease": false,
+  "body": "Patch 43 for 3.0."
+ },
+ {
+  "tag_name": "v3.0.42",
+  "name": "v3.0.42",
+  "draft": false,
+  "prerelease": false,
+  "body": "Patch 42 for 3.0."
+ },
+ {
+  "tag_name": "v3.0.41",
+  "name": "v3.0.41",
+  "draft": false,
+  "prerelease": false,
+  "body": "Patch 41 for 3.0."
+ },
+ {
+  "tag_name": "v3.0.40",
+  "name": "v3.0.40",
+  "draft": false,
+  "prerelease": false,
+  "body": "Patch 40 for 3.0."
+ },
+ {
+  "tag_name": "v3.0.39",
+  "name": "v3.0.39",
+  "draft": false,
+  "prerelease": false,
+  "body": "Patch 39 for 3.0."
+ },
+ {
+  "tag_name": "v3.0.38",
+  "name": "v3.0.38",
+  "draft": false,
+  "prerelease": false,
+  "body": "Patch 38 for 3.0."
+ },
+ {
+  "tag_name": "v3.0.37",
+  "name": "v3.0.37",
+  "draft": false,
+  "prerelease": false,
+  "body": "Patch 37 for 3.0."
+ },
+ {
+  "tag_name": "v3.0.36",
+  "name": "v3.0.36",
+  "draft": false,
+  "prerelease": false,
+  "body": "Patch 36 for 3.0."
+ },
+ {
+  "tag_name": "v3.0.35",
+  "name": "v3.0.35",
+  "draft": false,
+  "prerelease": false,
+  "body": "Patch 35 for 3.0."
+ },
+ {
+  "tag_name": "v3.0.34",
+  "name": "v3.0.34",
+  "draft": false,
+  "prerelease": false,
+  "body": "Patch 34 for 3.0."
+ },
+ {
+  "tag_name": "v3.0.33",
+  "name": "v3.0.33",
+  "draft": false,
+  "prerelease": false,
+  "body": "Patch 33 for 3.0."
+ },
+ {
+  "tag_name": "v3.0.32",
+  "name": "v3.0.32",
+  "draft": false,
+  "prerelease": false,
+  "body": "Patch 32 for 3.0."
+ },
+ {
+  "tag_name": "v3.0.31",
+  "name": "v3.0.31",
+  "draft": false,
+  "prerelease": false,
+  "body": "Patch 31 for 3.0."
+ },
+ {
+  "tag_name": "v3.0.30",
+  "name": "v3.0.30",
+  "draft": false,
+  "prerelease": false,
+  "body": "Patch 30 for 3.0."
+ },
+ {
+  "tag_name": "v3.0.29",
+  "name": "v3.0.29",
+  "draft": false,
+  "prerelease": false,
+  "body": "Patch 29 for 3.0."
+ },
+ {
+  "tag_name": "v3.0.28",
+  "name": "v3.0.28",
+  "draft": false,
+  "prerelease": false,
+  "body": "Patch 28 for 3.0."
+ },
+ {
+  "tag_name": "v3.0.27",
+  "name": "v3.0.27",
+  "draft": false,
+  "prerelease": false,
+  "body": "Patch 27 for 3.0."
+ },
+ {
+  "tag_name": "v3.0.26",
+  "name": "v3.0.26",
+  "draft": false,
+  "prerelease": false,
+  "body": "Patch 26 for 3.0."
+ },
+ {
+  "tag_name": "v3.0.25",
+  "name": "v3.0.25",
+  "draft": false,
+  "prerelease": false,
+  "body": "Patch 25 for 3.0."
+ },
+ {
+  "tag_name": "v3.0.24",
+  "name": "v3.0.24",
+  "draft": false,
+  "prerelease": false,
+  "body": "Patch 24 for 3.0."
+ },
+ {
+  "tag_name": "v3.0.23",
+  "name": "v3.0.23",
+  "draft": false,
+  "prerelease": false,
+  "body": "Patch 23 for 3.0."
+ },
+ {
+  "tag_name": "v3.0.22",
+  "name": "v3.0.22",
+  "draft": false,
+  "prerelease": false,
+  "body": "Patch 22 for 3.0."
+ },
+ {
+  "tag_name": "v3.0.21",
+  "name": "v3.0.21",
+  "draft": false,
+  "prerelease": false,
+  "body": "Patch 21 for 3.0."
+ },
+ {
+  "tag_name": "v3.0.20",
+  "name": "v3.0.20",
+  "draft": false,
+  "prerelease": false,
+  "body": "Patch 20 for 3.0."
+ },
+ {
+  "tag_name": "v3.0.19",
+  "name": "v3.0.19",
+  "draft": false,
+  "prerelease": false,
+  "body": "Patch 19 for 3.0."
+ },
+ {
+  "tag_name": "v3.0.18",
+  "name": "v3.0.18",
+  "draft": false,
+  "prerelease": false,
+  "body": "Patch 18 for 3.0."
+ },
+ {
+  "tag_name": "v3.0.17",
+  "name": "v3.0.17",
+  "draft": false,
+  "prerelease": false,
+  "body": "Patch 17 for 3.0."
+ },
+ {
+  "tag_name": "v3.0.16",
+  "name": "v3.0.16",
+  "draft": false,
+  "prerelease": false,
+  "body": "Patch 16 for 3.0."
+ },
+ {
+  "tag_name": "v3.0.15",
+  "name": "v3.0.15",
+  "draft": false,
+  "prerelease": false,
+  "body": "Patch 15 for 3.0."
+ },
+ {
+  "tag_name": "v3.0.14",
+  "name": "v3.0.14",
+  "draft": false,
+  "prerelease": false,
+  "body": "Patch 14 for 3.0."
+ },
+ {
+  "tag_name": "v3.0.13",
+  "name": "v3.0.13",
+  "draft": false,
+  "prerelease": false,
+  "body": "Patch 13 for 3.0."
+ },
+ {
+  "tag_name": "v3.0.12",
+  "name": "v3.0.12",
+  "draft": false,
+  "prerelease": false,
+  "body": "Patch 12 for 3.0."
+ },
+ {
+  "tag_name": "v3.0.11",
+  "name": "v3.0.11",
+  "draft": false,
+  "prerelease": false,
+  "body": "Patch 11 for 3.0."
+ },
+ {
+  "tag_name": "v3.0.10",
+  "name": "v3.0.10",
+  "draft": false,
+  "prerelease": false,
+  "body": "Patch 10 for 3.0."
+ },
+ {
+  "tag_name": "v3.0.9",
+  "name": "v3.0.9",
+  "draft": false,
+  "prerelease": false,
+  "body": "Patch 9 for 3.0."
+ },
+ {
+  "tag_name": "v3.0.8",
+  "name": "v3.0.8",
+  "draft": false,
+  "prerelease": false,
+  "body": "Patch 8 for 3.0."
+ },
+ {
+  "tag_name": "v3.0.7",
+  "name": "v3.0.7",
+  "draft": false,
+  "prerelease": false,
+  "body": "Patch 7 for 3.0."
+ },
+ {
+  "tag_name": "v3.0.6",
+  "name": "v3.0.6",
+  "draft": false,
+  "prerelease": false,
+  "body": "Patch 6 for 3.0."
+ },
+ {
+  "tag_name": "v3.0.5",
+  "name": "v3.0.5",
+  "draft": false,
+  "prerelease": false,
+  "body": "Patch 5 for 3.0."
+ },
+ {
+  "tag_name": "v3.0.4",
+  "name": "v3.0.4",
+  "draft": false,
+  "prerelease": false,
+  "body": "Patch 4 for 3.0."
+ },
+ {
+  "tag_name": "v3.0.3",
+  "name": "v3.0.3",
+  "draft": false,
+  "prerelease": false,
+  "body": "Patch 3 for 3.0."
+ },
+ {
+  "tag_name": "v3.0.2",
+  "name": "v3.0.2",
+  "draft": false,
+  "prerelease": false,
+  "body": "Patch 2 for 3.0."
+ },
+ {
+  "tag_name": "v3.0.1",
+  "name": "v3.0.1",
+  "draft": false,
+  "prerelease": false,
+  "body": "Patch 1 for 3.0."
+ },
+ {
+  "tag_name": "v1.9.9",
+  "name": "v1.9.9",
+  "draft": false,
+  "prerelease": false,
+  "body": "Backport fix for the 1.x line."
+ },
+ {
+  "tag_name": "v3.0.0-draft",
+  "name": "v3.0.0-draft",
+  "draft": true,
+  "prerelease": false,
+  "body": "unfinished"
+ }
+]

@@ -16,6 +16,7 @@ from dataclasses import asdict
 from app.agents.state import VersionPilotState
 from app.core.models import DependencyMetrics, RepoMetrics, SecurityMetrics
 from app.core.pipeline import (
+    cap_confidence,
     compute_activity_score,
     compute_data_quality,
     compute_dependency_score,
@@ -44,9 +45,10 @@ def scoring_node(state: VersionPilotState) -> dict:
     any missing metric with a safe default (zero, or None for days since last
     release), builds the core metric records, scores activity, dependencies
     and security, and combines them with the weights in the scoring config.
-    The risk label is "Unknown" when a key data-collection step failed. The
-    confidence score is the core confidence minus the recovery penalty, never
-    below 0.
+    The risk label is "Unknown" when a key data-collection step failed, and
+    at least "Medium" when there is any critical or high vulnerability. The
+    confidence score is the core confidence (at most 0.5 when the risk is
+    "Unknown") minus the recovery penalty, never below 0.
 
     Reads state keys: config_version, repo_metrics, dependency_metrics,
     security_metrics, failed_steps, confidence_penalty, agent_trace.
@@ -73,8 +75,9 @@ def scoring_node(state: VersionPilotState) -> dict:
 
     health_score, breakdown = compute_health_score(activity, dependency, security, config)
     failed_steps = state.get("failed_steps", [])
-    risk_level = determine_risk_level(health_score, failed_steps)
+    risk_level = determine_risk_level(health_score, failed_steps, sec_metrics)
     data_completeness, confidence_score = compute_data_quality(failed_steps)
+    confidence_score = cap_confidence(confidence_score, risk_level)
     confidence_score = max(0.0, round(confidence_score - state.get("confidence_penalty", 0.0), 2))
 
     trace = list(state.get("agent_trace", []))

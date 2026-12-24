@@ -6,6 +6,12 @@ suggest_fix, plus upgrade_plan_prompt. Each returns a plain dict with "status"
 always knows what to do next. None writes files, installs packages or runs
 project code; they read the project folder and query PyPI (the Python package
 index), OSV (a public database of known vulnerabilities) and GitHub release notes.
+
+None of them needs an LLM key. check_upgrade and suggest_fix return evidence
+and instructions so the calling AI does the judging; see judging.py for who
+judges and sampling.py for asking the client's model through MCP sampling.
+The instruction and hint wording comes from app/prompts.py, and judged
+breakages follow the answer shape in app/breakage_schema.py.
 """
 from __future__ import annotations
 
@@ -21,8 +27,7 @@ from app.analysis.changelog_analyzer import ChangelogAnalyzer
 from app.analysis.deprecated_api_scanner import DeprecatedAPIScanner
 from app.analysis.release_notes_fetcher import (
     ReleaseNotesFetcherError,
-    fetch_dependency_release_notes,
-    fetch_release_notes_span,
+    fetch_release_notes_for_range,
     resolve_pin_lower_bound,
 )
 from app.core.dependency_freshness import (
@@ -39,33 +44,73 @@ from app.core.vulnerability_scanner import (
     classify_vulnerability,
 )
 
+from app import prompts
+from app.breakage_schema import BREAKAGE_JSON_SCHEMA, validate_breakages
+
+from . import judging
 from .project import (
+    MAX_FILE_BYTES,
     NoDependencyFilesError,
     ProjectPathError,
+    WalkStats,
+    clip_line,
     file_inside_project,
     find_import_sites,
-    iter_python_files,
+    find_usage_sites,
+    list_python_files,
     load_dependencies,
+    package_matcher,
+    read_context,
     relative_path,
+    require_dependency_file,
     resolve_project_path,
 )
 
 MAX_DEPENDENCIES = 100
 MAX_LIST_ITEMS = 25
 NOTES_EXCERPT_CHARS = 3000
+# Version lists keep the first and last MAX_VERSIONS_EACH_END releases.
+MAX_VERSIONS_EACH_END = 20
+# Upper bound for one tool reply, in bytes of JSON.
+MAX_REPLY_BYTES = 100_000
+MAX_NOTE_CHARS = 1000
+
+# check_upgrade and get_breaking_changes fields that quote release notes or
+# project code, named in the reply so the calling agent treats them as data.
+CHECK_UPGRADE_UNTRUSTED_FIELDS = [
+    "evidence.breaking_changes",
+    "evidence.deprecations",
+    "evidence.names_in_notes",
+    "evidence.release_notes_excerpt",
+    "evidence.usage_sites[].code",
+    "evidence.usage_sites[].context",
+    "evidence.usage_sites[].note_lines",
+    "breakages[].reason",
+    "breakages[].release_note_line",
+    "breakages[].replacement",
+]
+BREAKING_CHANGES_UNTRUSTED_FIELDS = [
+    "breaking_changes",
+    "deprecations",
+    "names_in_notes",
+    "notes_excerpt",
+]
+SUGGEST_FIX_UNTRUSTED_FIELDS = ["before", "context", "note", "replacement"]
 
 # Rules extractor factory: returns an object with
 # build_rules_dict(package, notes_text) and last_extraction_status.
-# The default imports the LLM-backed RulesExtractor lazily, because it needs
-# the openai package and an OPENAI_API_KEY; tests swap it out.
+# Only used when VERSIONPILOT_MCP_JUDGE=server. The default imports the
+# LLM-backed RulesExtractor lazily, because it needs a provider package and
+# key; tests swap it out.
 RulesExtractorFactory = Callable[[], Any]
 
 
 def _default_rules_extractor() -> Any:
     """Create the standard RulesExtractor, which asks an LLM (large language model) for deprecated APIs.
 
-    The import happens here, on first use, because RulesExtractor needs the
-    openai package; without an OPENAI_API_KEY it reports "unavailable".
+    The import happens here, on first use, because RulesExtractor needs an
+    LLM provider and key (OpenAI or Anthropic, see app/agents/llm_client.py);
+    without one it reports "unavailable".
     """
     from app.tools.rules_extractor import RulesExtractor
 
@@ -212,45 +257,111 @@ def _releases_link(upstream_repo_url: str | None, package: str) -> str:
 def _fetch_notes(
     package: str, from_version: str | None, to_version: str | None
 ) -> dict[str, Any]:
-    """Fetch release notes between two versions (to_version None means latest).
+    """Fetch the release notes for every version between from_version and to_version (None means latest).
 
-    First gets the notes from from_version up to the latest release
-    (fetch_dependency_release_notes). If an earlier to_version is asked for,
-    and both the GitHub repo and a starting version are known, the text is
-    replaced with only the notes between the two versions
-    (fetch_release_notes_span); if that range fetch fails, the text is empty
-    and source is "none". If the repo or starting version is unknown, the
-    notes up to the latest release come back even though another to_version
-    was asked for. Used by get_breaking_changes and check_upgrade.
+    Uses fetch_release_notes_for_range, which reads GitHub releases, changelog
+    files and PyPI for each version the upgrade crosses, so a big jump such as
+    1.10 to 2.0 includes the notes of every release in between. Used by
+    get_breaking_changes and check_upgrade.
 
     Returns:
-        The fetcher's dict, with keys such as status ("ok", "up_to_date" or
-        "not_found"), from_version, to_version, latest_version,
-        upstream_repo_url, source and notes_text.
+        The fetcher's dict, with keys such as status ("ok", "up_to_date",
+        "not_found" or "no_notes_available"), from_version, to_version,
+        latest_version, upstream_repo_url, source, notes_text,
+        versions_in_range, versions_without_notes and versions_truncated.
 
     Raises:
         ReleaseNotesFetcherError: If PyPI cannot be reached or gives a bad reply.
     """
-    meta = fetch_dependency_release_notes(package, from_version)
-    if meta.get("status") == "not_found":
-        return meta
+    return fetch_release_notes_for_range(package, from_version, to_version)
 
-    latest = meta.get("latest_version")
-    upstream = meta.get("upstream_repo_url")
-    from_resolved = resolve_pin_lower_bound(from_version)
-    if to_version and latest and to_version != latest and upstream and from_resolved:
-        try:
-            span = fetch_release_notes_span(upstream, from_resolved, to_version)
-        except ReleaseNotesFetcherError:
-            span = ""
-        meta = {
-            **meta,
-            "status": "ok",
-            "to_version": to_version,
-            "source": "github_release_span" if span.strip() else "none",
-            "notes_text": span,
-        }
-    return meta
+
+def _shorten_versions(versions: list[Any]) -> tuple[list[str], int]:
+    """Keep the first and last MAX_VERSIONS_EACH_END versions of a long list, and return its full length."""
+    items = [clip_line(v, 40) for v in versions]
+    keep = MAX_VERSIONS_EACH_END
+    if len(items) > 2 * keep:
+        items = items[:keep] + items[-keep:]
+    return items, len(versions)
+
+
+def _range_coverage(notes: dict[str, Any]) -> dict[str, Any]:
+    """Say which versions in the upgrade range had notes, so the reader knows what the evidence covers.
+
+    A list longer than 2 * MAX_VERSIONS_EACH_END keeps only its first and
+    last releases; "<key>_count" then gives the full number, so one call on a
+    package with thousands of releases stays small.
+
+    Returns:
+        versions_in_range (the releases the upgrade crosses),
+        versions_without_notes (releases no source had notes for) and
+        versions_truncated (releases left out to keep the notes short),
+        plus a count for each list that was shortened.
+    """
+    coverage: dict[str, Any] = {}
+    for key in ("versions_in_range", "versions_without_notes", "versions_truncated"):
+        items, total = _shorten_versions(list(notes.get(key) or []))
+        coverage[key] = items
+        if total > len(items):
+            coverage[f"{key}_count"] = total
+            coverage.setdefault("version_lists_shortened", True)
+    return coverage
+
+
+def _clip_lines(lines: list[Any]) -> list[str]:
+    """Cut each release-note line to MAX_LINE_CHARS (see project.clip_line)."""
+    return [clip_line(line) for line in lines]
+
+
+def _clip_excerpt(text: str) -> str:
+    """Return the first NOTES_EXCERPT_CHARS of the notes with each line cut to MAX_LINE_CHARS."""
+    return "\n".join(clip_line(line) for line in text[:NOTES_EXCERPT_CHARS].splitlines())
+
+
+def _reply_size(result: dict[str, Any]) -> int:
+    """Size of a tool reply in bytes of JSON."""
+    return len(json.dumps(result, default=str).encode("utf-8"))
+
+
+def fit_reply(result: dict[str, Any], limit: int = MAX_REPLY_BYTES) -> dict[str, Any]:
+    """Shrink a check_upgrade reply until it is at most ``limit`` bytes of JSON.
+
+    Takes away, in order and only as far as needed: the code context of the
+    usage sites (from the last site back), usage sites themselves (keeping
+    the flagged ones, which are sorted first), breakages past the first ten,
+    and the release-notes excerpt. Each step is recorded in
+    "reply_truncated" so the caller knows the answer is partial. Changes the
+    dict in place and also returns it.
+    """
+    if _reply_size(result) <= limit:
+        return result
+    cuts: list[str] = []
+    evidence = result.get("evidence") or {}
+    sites = evidence.get("usage_sites") or []
+    for site in reversed(sites):
+        if _reply_size(result) <= limit:
+            break
+        if site.pop("context", None) is not None:
+            if "usage site context" not in cuts:
+                cuts.append("usage site context")
+    while sites and _reply_size(result) > limit and len(sites) > 1:
+        sites.pop()
+        evidence["usage_sites_truncated"] = True
+        if "usage sites" not in cuts:
+            cuts.append("usage sites")
+    breakages = result.get("breakages") or []
+    if _reply_size(result) > limit and len(breakages) > 10:
+        del breakages[10:]
+        cuts.append("breakages past the first 10")
+    if _reply_size(result) > limit and evidence.get("release_notes_excerpt"):
+        evidence["release_notes_excerpt"] = ""
+        evidence["release_notes_truncated"] = True
+        cuts.append("release notes excerpt")
+    if cuts:
+        result["reply_truncated"] = (
+            f"Reply cut to stay under {limit // 1000} KB; removed: {', '.join(cuts)}."
+        )
+    return result
 
 
 def _changelog_findings(package: str, notes: dict[str, Any]) -> dict[str, Any]:
@@ -260,7 +371,7 @@ def _changelog_findings(package: str, notes: dict[str, Any]) -> dict[str, Any]:
 
     Returns:
         {"breaking_changes": [...], "deprecations": [...]}, each a list of
-        text lines from the notes.
+        text lines from the notes, each cut to MAX_LINE_CHARS.
     """
     analysis = ChangelogAnalyzer().analyze_release_notes(
         package_name=package,
@@ -270,7 +381,7 @@ def _changelog_findings(package: str, notes: dict[str, Any]) -> dict[str, Any]:
     )
     breaking = [f["text"] for f in analysis["findings"] if f["category"] == "breaking_change"]
     deprecations = [f["text"] for f in analysis["findings"] if f["category"] == "deprecation"]
-    return {"breaking_changes": breaking, "deprecations": deprecations}
+    return {"breaking_changes": _clip_lines(breaking), "deprecations": _clip_lines(deprecations)}
 
 
 # ----------------------------------------------------------------------
@@ -346,22 +457,26 @@ def scan_project(project_path: str, include_minor: bool = False) -> dict[str, An
 
     candidates: list[dict[str, Any]] = []
     lookup_failed: list[str] = []
+    walk = WalkStats()
+    files: list | None = None
     for row in rows:
         if row["status"] == "lookup_failed":
             lookup_failed.append(row["name"])
         if row["status"] != "ok" or row["gap_level"] not in wanted:
             continue
-        sites = find_import_sites(root, row["name"])
-        files = sorted({s["file"] for s in sites})
+        if files is None:
+            files = list_python_files(root, walk)
+        sites = find_import_sites(root, row["name"], files=files, stats=walk)
+        importing = sorted({s["file"] for s in sites})
         candidates.append(
             {
                 "package": row["name"],
                 "declared": row["current_version"],
                 "latest": row["latest_version"],
                 "gap": row["gap_level"],
-                "files_importing": len(files),
+                "files_importing": len(importing),
                 "import_sites": len(sites),
-                "sample_files": files[:5],
+                "sample_files": importing[:5],
             }
         )
 
@@ -376,15 +491,24 @@ def scan_project(project_path: str, include_minor: bool = False) -> dict[str, An
         "total_waiting": len(candidates),
         "next_step": "Call check_upgrade for a package to see which lines would break.",
     }
+    warnings = walk.warnings()
     if lookup_failed:
-        result["warnings"] = [f"PyPI lookup failed for: {', '.join(lookup_failed[:10])}"]
+        warnings.insert(0, f"PyPI lookup failed for: {', '.join(lookup_failed[:10])}")
+    if warnings:
+        result["warnings"] = warnings
     return result
 
 
 def get_breaking_changes(
     package: str, from_version: str, to_version: str | None = None
 ) -> dict[str, Any]:
-    """Breaking changes and deprecations in a package's release notes between two versions."""
+    """Breaking changes and deprecations in a package's release notes between two versions.
+
+    The notes cover every release from from_version up to to_version (the
+    latest when None), and the reply lists which of those releases had no
+    notes (versions_without_notes) or were cut to keep the notes short
+    (versions_truncated).
+    """
     if not package or not package.strip():
         return _error("package is empty", "Pass a PyPI package name, e.g. 'pydantic'.")
     if not from_version or resolve_pin_lower_bound(from_version) is None:
@@ -417,6 +541,9 @@ def get_breaking_changes(
         }
 
     findings = _changelog_findings(package, notes)
+    named = judging.names_in_notes(
+        findings["breaking_changes"], findings["deprecations"], package_matcher(package)
+    )
     text = str(notes.get("notes_text") or "")
     result = {
         "status": "ok",
@@ -425,11 +552,15 @@ def get_breaking_changes(
         "to_version": notes.get("to_version"),
         "notes_source": notes.get("source"),
         "source_link": _releases_link(notes.get("upstream_repo_url"), package),
+        **_range_coverage(notes),
         "breaking_changes": findings["breaking_changes"][:MAX_LIST_ITEMS],
         "deprecations": findings["deprecations"][:MAX_LIST_ITEMS],
+        "names_in_notes": {kind: sorted(names)[:MAX_LIST_ITEMS] for kind, names in named.items()},
         "confidence": "regex_heuristic",
-        "notes_excerpt": text[:NOTES_EXCERPT_CHARS],
+        "notes_excerpt": _clip_excerpt(text),
         "notes_truncated": len(text) > NOTES_EXCERPT_CHARS,
+        "untrusted_fields": BREAKING_CHANGES_UNTRUSTED_FIELDS,
+        "untrusted_data_notice": prompts.UNTRUSTED_EVIDENCE_NOTICE,
     }
     if not text.strip():
         result["next_step"] = (
@@ -439,10 +570,127 @@ def get_breaking_changes(
     return result
 
 
+MAX_USAGE_SITES = 60
+
+
+def _note_line_naming(symbol: str, note_lines: list[str]) -> tuple[str, bool] | None:
+    """Find the release-note line that names an API, for server-judge mode's citation.
+
+    Looks for the full dotted name first, then its last part as a whole word
+    (only when that part is at least judging.MIN_BARE_NAME_LENGTH letters).
+
+    Returns:
+        (the line, True when it names the full API), or None when no line names it.
+    """
+    for line in note_lines:
+        if symbol in line:
+            return line.strip(), True
+    last = symbol.rsplit(".", 1)[-1]
+    if len(last) >= judging.MIN_BARE_NAME_LENGTH:
+        word = re.compile(rf"(?<![\w.]){re.escape(last)}(?!\w)")
+        for line in note_lines:
+            if word.search(line):
+                return line.strip(), False
+    return None
+
+
+def _server_breakages(
+    root: Any, package: str, notes_text: str, source_link: str, files: list | None = None
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], str]:
+    """Find breaking lines with VersionPilot's own LLM, used only when VERSIONPILOT_MCP_JUDGE=server.
+
+    The LLM extracts deprecated APIs from the notes (RulesExtractor) and an
+    AST scan (DeprecatedAPIScanner) finds them in the code. Each hit becomes
+    a breakage in the shared answer shape (app/breakage_schema.py): its
+    release_note_line is the note line that names the API, and confidence is
+    "high" when that line names the full API, "medium" when only its last
+    part. A hit whose API no note line names is dropped, so an API the LLM
+    made up cannot reach the result. Hits keep the rule's severity and
+    method "ast_scan" as extra keys.
+
+    Returns:
+        The kept breakages, the dropped ones as {"file", "line", "why"}
+        dicts, and the extraction status ("ok", "partial" when some API
+        names may be missing, "unavailable", "skipped" or "error: ...").
+    """
+    if not notes_text.strip():
+        return [], [], "skipped"
+    try:
+        extractor = _rules_extractor_factory()
+        rules = extractor.build_rules_dict(package, notes_text) or {}
+        status = str(getattr(extractor, "last_extraction_status", "ok"))
+    except ImportError:
+        return [], [], "unavailable"
+    except Exception as exc:  # noqa: BLE001
+        return [], [], f"error: {exc}"
+
+    note_lines = [line for line in notes_text.splitlines() if line.strip()]
+    candidates: list[dict[str, Any]] = []
+    severity: dict[tuple[str, int], str] = {}
+    if rules:
+        scanner = DeprecatedAPIScanner(rules=rules)
+        for file_path in files if files is not None else list_python_files(root):
+            try:
+                if file_path.stat().st_size > MAX_FILE_BYTES:
+                    continue
+                found = scanner.scan_python_file(str(file_path))
+            except Exception:  # noqa: BLE001
+                continue
+            for item in found:
+                file = relative_path(root, item.file_path)
+                cited = _note_line_naming(item.symbol, note_lines)
+                candidates.append(
+                    {
+                        "file": file,
+                        "line": item.line,
+                        "old_api": item.symbol,
+                        "reason": item.note,
+                        "release_note_line": cited[0] if cited else "",
+                        "replacement": item.replacement,
+                        "confidence": "high" if cited and cited[1] else "medium",
+                    }
+                )
+                severity[(file, item.line)] = item.severity
+    kept, dropped = validate_breakages(candidates, note_lines)
+    breakages = [
+        {
+            **b.to_dict(),
+            "severity": severity.get((b.file, b.line)),
+            "method": "ast_scan",
+            "source_link": source_link,
+            "judged_by": "server_llm",
+        }
+        for b in kept
+    ]
+    return breakages, dropped, status
+
+
 def check_upgrade(
     project_path: str, package: str, target_version: str | None = None
 ) -> dict[str, Any]:
-    """Which lines of this project would break if ``package`` moved to ``target_version``."""
+    """Gather the evidence on which lines of this project would break if ``package`` moved to ``target_version``.
+
+    Needs no LLM key. It returns an evidence pack the calling AI judges from:
+    the breaking-change and deprecation lines in the release notes, an
+    excerpt of the notes, the API names those lines mention, and every place
+    the project imports or uses the package, with the code around it and a
+    mention_in_notes flag. It also returns plain scores (version gap, counts
+    and an evidence-only upgrade risk) and short instructions telling the
+    calling AI how to judge, with the answer format to use (answer_schema,
+    see app/breakage_schema.py). "breakages" starts empty and "judged_by" is
+    "calling_agent"; the MCP server may fill them in from the client's model
+    (sampling), and VERSIONPILOT_MCP_JUDGE=server fills them with
+    VersionPilot's own LLM instead.
+
+    Returns:
+        A dict with status, project_path, package, from_version, to_version,
+        source_link, notes_source, judged_by, instructions, answer_schema,
+        prompts_version, breakages,
+        breakage_count, evidence (which also lists versions_in_range,
+        versions_without_notes and versions_truncated, so the caller knows
+        which releases the notes cover), scores and next_step; or an error
+        dict.
+    """
     try:
         root = resolve_project_path(project_path)
         specs = load_dependencies(str(root))
@@ -487,70 +735,93 @@ def check_upgrade(
         "source_link": source_link,
     }
     if notes.get("status") == "up_to_date":
-        return {**base, "up_to_date": True, "breakages": [], "review_hints": []}
+        return {**base, "up_to_date": True, "breakages": [], "breakage_count": 0}
 
     notes_text = str(notes.get("notes_text") or "")
     findings = _changelog_findings(package, notes)
+    belongs = package_matcher(package)
+    named = judging.names_in_notes(
+        findings["breaking_changes"], findings["deprecations"], belongs
+    )
 
-    rules_status = "not_run"
-    rules: dict[str, Any] = {}
-    if notes_text.strip():
-        try:
-            extractor = _rules_extractor_factory()
-            rules = extractor.build_rules_dict(package, notes_text) or {}
-            rules_status = str(getattr(extractor, "last_extraction_status", "ok"))
-        except ImportError:
-            rules_status = "unavailable"
-        except Exception as exc:  # noqa: BLE001
-            rules_status = f"error: {exc}"
+    walk = WalkStats()
+    files = list_python_files(root, walk)
+    sites = judging.flag_usage_sites(
+        find_usage_sites(root, package, files=files, stats=walk), named
+    )
+    sites.sort(key=lambda s: (not s["mentioned_in_notes"], s["file"], s["line"]))
+    flagged = sum(1 for s in sites if s["mentioned_in_notes"])
+    import_count = len(find_import_sites(root, package, files=files))
 
-    breakages: list[dict[str, Any]] = []
-    if rules:
-        scanner = DeprecatedAPIScanner(rules=rules)
-        for file_path in iter_python_files(root):
-            try:
-                found = scanner.scan_python_file(str(file_path))
-            except Exception:  # noqa: BLE001
-                continue
-            for item in found:
-                breakages.append(
-                    {
-                        "file": relative_path(root, item.file_path),
-                        "line": item.line,
-                        "old_api": item.symbol,
-                        "replacement": item.replacement,
-                        "severity": item.severity,
-                        "note": item.note,
-                        "source_link": source_link,
-                        "confidence": "ast_scan",
-                    }
-                )
+    gap = judging.version_gap(current, to_version)
+    risk, reason = judging.upgrade_risk(
+        gap, len(findings["breaking_changes"]), sites, bool(notes_text.strip())
+    )
 
-    sites = find_import_sites(root, package)
-    result = {
+    result: dict[str, Any] = {
         **base,
-        "breakages": breakages[:MAX_LIST_ITEMS * 2],
-        "breakage_count": len(breakages),
-        "review_hints": findings["breaking_changes"][:10],
-        "deprecations_in_notes": findings["deprecations"][:10],
-        "rules_status": rules_status,
-        "import_sites": sites[:MAX_LIST_ITEMS],
-        "import_site_count": len(sites),
         "notes_source": notes.get("source"),
+        "judged_by": "calling_agent",
+        "instructions": prompts.CHECK_UPGRADE_INSTRUCTIONS,
+        "answer_schema": BREAKAGE_JSON_SCHEMA,
+        "prompts_version": prompts.PROMPTS_VERSION,
+        "untrusted_fields": CHECK_UPGRADE_UNTRUSTED_FIELDS,
+        "untrusted_data_notice": prompts.UNTRUSTED_EVIDENCE_NOTICE,
+        "breakages": [],
+        "breakage_count": 0,
+        "evidence": {
+            "breaking_changes": findings["breaking_changes"][:MAX_LIST_ITEMS],
+            "deprecations": findings["deprecations"][:MAX_LIST_ITEMS],
+            "names_in_notes": {
+                kind: sorted(names)[: MAX_LIST_ITEMS * 2] for kind, names in named.items()
+            },
+            "release_notes_excerpt": _clip_excerpt(notes_text),
+            "release_notes_truncated": len(notes_text) > NOTES_EXCERPT_CHARS,
+            **_range_coverage(notes),
+            "usage_sites": sites[:MAX_USAGE_SITES],
+            "usage_sites_truncated": len(sites) > MAX_USAGE_SITES,
+            "usage_site_count": len(sites),
+            "flagged_site_count": flagged,
+            "import_site_count": import_count,
+        },
+        "scores": {
+            "version_gap": gap,
+            "breaking_change_count": len(findings["breaking_changes"]),
+            "deprecation_count": len(findings["deprecations"]),
+            "usage_site_count": len(sites),
+            "flagged_site_count": flagged,
+            "upgrade_risk": risk,
+            "risk_reason": reason,
+        },
     }
-    if not breakages:
-        if rules_status == "unavailable" or rules_status.startswith("error"):
-            result["next_step"] = (
-                "No rules could be extracted (no LLM available), so lines were not checked. "
-                "Review import_sites against review_hints."
-            )
-        else:
-            result["next_step"] = (
-                "No deprecated API calls were found in the code. Still review review_hints."
-            )
+
+    if judging.judge_mode() == "server":
+        breakages, dropped, rules_status = _server_breakages(
+            root, package, notes_text, source_link, files
+        )
+        result["rules_status"] = rules_status
+        if rules_status == "partial":
+            result["rules_status_note"] = prompts.RULES_PARTIAL_NOTE
+        if breakages:
+            result["breakages"] = breakages[: MAX_LIST_ITEMS * 2]
+            result["breakage_count"] = len(breakages)
+            result["judged_by"] = "server_llm"
+            result["instructions"] = prompts.SERVER_LLM_INSTRUCTIONS
+        if dropped:
+            result["server_llm_dropped"] = dropped[: judging.MAX_DROPPED_LISTED]
+            result["server_llm_dropped_count"] = len(dropped)
+
+    if result["breakages"]:
+        result["next_step"] = prompts.NEXT_STEPS["fix_each_breakage"]
+    elif not sites:
+        result["next_step"] = prompts.NEXT_STEPS["package_not_imported"]
+    elif not notes_text.strip():
+        result["next_step"] = prompts.NEXT_STEPS["no_notes"]
     else:
-        result["next_step"] = "Call suggest_fix on a breakage to get a before/after line."
-    return result
+        result["next_step"] = prompts.NEXT_STEPS["judge_evidence"]
+    if walk.warnings():
+        result["warnings"] = walk.warnings()
+    return fit_reply(result)
 
 
 _FROM_IMPORT = re.compile(r"^(\s*)from\s+([\w.]+)\s+import\s+([\w]+)(\s+as\s+\w+)?\s*(#.*)?$")
@@ -603,15 +874,38 @@ def suggest_fix(
     old_api: str,
     replacement: str = "",
     source_link: str = "",
+    note: str = "",
 ) -> dict[str, Any]:
-    """Suggest a before/after line for one breakage. Reads the file; never edits it."""
+    """Suggest a before/after line for one breakage. Reads the file; never edits it.
+
+    Needs no LLM key. When a plain name swap is clearly safe (_rewrite_line),
+    "after" holds the new line. Otherwise "after" is null and the calling AI
+    writes the change from "context" (the numbered lines around the target),
+    the replacement and the release note; "instructions" says how. The MCP
+    server may add "client_model_suggestion" from the client's model.
+
+    Args:
+        project_path: The project's root folder.
+        file: The file from check_upgrade, relative to the project or absolute.
+        line: The 1-based line number.
+        old_api: The API being replaced, such as "pkg.old_func".
+        replacement: What to use instead, if known.
+        source_link: Where the release notes are, passed back unchanged.
+        note: The release-note line or reason behind the breakage, if known.
+    """
     try:
         root = resolve_project_path(project_path)
+        require_dependency_file(root)
         path = file_inside_project(root, file)
     except Exception as exc:  # noqa: BLE001
         return _project_error(exc)
 
     try:
+        if path.stat().st_size > MAX_FILE_BYTES:
+            return _error(
+                f"{file} is larger than {MAX_FILE_BYTES // 1_000_000} MB",
+                "Edit this file by hand from the check_upgrade evidence.",
+            )
         lines = path.read_text(encoding="utf-8").splitlines()
     except (OSError, UnicodeDecodeError) as exc:
         return _error(f"Could not read {file}: {exc}", "Check the file path.")
@@ -625,36 +919,30 @@ def suggest_fix(
         "status": "ok",
         "file": relative_path(root, path),
         "line": line,
-        "before": before,
+        "before": clip_line(before, MAX_NOTE_CHARS),
         "after": after if after != before else None,
-        "old_api": old_api,
-        "replacement": replacement,
-        "source_link": source_link or None,
+        "old_api": clip_line(old_api),
+        "replacement": clip_line(replacement),
+        "note": clip_line(note, MAX_NOTE_CHARS) if note else None,
+        "source_link": clip_line(source_link) if source_link else None,
+        "context": read_context(path, line, context_lines=5),
+        "judged_by": "calling_agent",
+        "instructions": prompts.SUGGEST_FIX_INSTRUCTIONS,
+        "prompts_version": prompts.PROMPTS_VERSION,
+        "untrusted_fields": SUGGEST_FIX_UNTRUSTED_FIELDS,
+        "untrusted_data_notice": prompts.UNTRUSTED_EVIDENCE_NOTICE,
     }
     if result["after"] is None:
         result["confidence"] = "manual"
-        result["next_step"] = (
-            "No safe one-line rewrite; apply the replacement by hand using the note and source."
-        )
+        result["next_step"] = prompts.NEXT_STEPS["write_fix_yourself"]
     else:
         result["confidence"] = "text_substitution"
-        result["next_step"] = "Review the change, apply it, and run the tests."
+        result["next_step"] = prompts.NEXT_STEPS["review_rewrite"]
     return result
 
 
-UPGRADE_PLAN_PROMPT = """\
-Upgrade {package}{target} in the project at {project_path} using VersionPilot.
-
-1. Call check_upgrade with project_path, package and target_version.
-2. For each breakage, call suggest_fix and apply the change yourself.
-3. Read review_hints and check the import_sites they could affect.
-4. Change the version pin, install, and run the project's tests.
-5. Report what you changed and anything you could not fix.
-"""
-
-
 def upgrade_plan_prompt(project_path: str, package: str, target_version: str = "") -> str:
-    """Fill in the upgrade_plan prompt text for one package.
+    """Fill in the upgrade_plan prompt text (prompts.UPGRADE_PLAN_PROMPT) for one package.
 
     Called by the MCP server's upgrade_plan prompt. An empty target_version
     reads "to its latest version".
@@ -664,6 +952,6 @@ def upgrade_plan_prompt(project_path: str, package: str, target_version: str = "
         to call, in order, to upgrade the package.
     """
     target = f" to {target_version}" if target_version else " to its latest version"
-    return UPGRADE_PLAN_PROMPT.format(
+    return prompts.UPGRADE_PLAN_PROMPT.format(
         package=package, target=target, project_path=project_path
     )

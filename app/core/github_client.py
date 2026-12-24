@@ -17,11 +17,33 @@ from urllib.parse import urlparse
 from urllib.request import Request, urlopen
 
 from .models import RepoMetrics
+from .http import USER_AGENT
 from .retry import RetryError, run_with_retry
 
 
 class GitHubClientError(Exception):
     """Raised when the repo URL is not a valid GitHub URL or the main GitHub request fails."""
+    pass
+
+
+REPO_NOT_FOUND_MESSAGE = "Repository not found on GitHub"
+
+
+class GitHubInvalidURLError(GitHubClientError):
+    """Raised when the repo URL is not a github.com link with an owner and a repo name.
+
+    It is a GitHubClientError, so code that catches that still works. Trying
+    again never helps, so the pipeline records it as a permanent failure.
+    """
+    pass
+
+
+class GitHubRepoNotFoundError(GitHubClientError):
+    """Raised when GitHub answers 404 for the repository: it does not exist or is private.
+
+    It is a GitHubClientError, so code that catches that still works; code
+    that wants to show "not found" separately can catch this one first.
+    """
     pass
 
 
@@ -45,15 +67,15 @@ def parse_repo_url(repo_url: str) -> RepoRef:
     is not removed.
 
     Raises:
-        GitHubClientError: If the URL is not a github.com URL or lacks an owner and repo.
+        GitHubInvalidURLError: If the URL is not a github.com URL or lacks an owner and repo.
     """
     parsed = urlparse(repo_url.strip())
     if parsed.scheme not in {"http", "https"} or parsed.netloc != "github.com":
-        raise GitHubClientError("Repo URL must be a GitHub URL like https://github.com/owner/repo")
+        raise GitHubInvalidURLError("Repo URL must be a GitHub URL like https://github.com/owner/repo")
 
     parts = [p for p in parsed.path.strip("/").split("/") if p]
     if len(parts) < 2:
-        raise GitHubClientError("Repo URL must include owner and repo")
+        raise GitHubInvalidURLError("Repo URL must include owner and repo")
 
     return RepoRef(owner=parts[0], repo=parts[1])
 
@@ -70,17 +92,15 @@ def _days_since(iso_timestamp: str) -> int:
 def _fetch_last_release_days(ref: RepoRef, timeout_seconds: int) -> int | None:
     """Return days since the repo's latest GitHub release, or None if there is none.
 
-    Any failure (no releases, network error, rate limit) also gives None, so a
-    missing release never stops the run. Both branches of the HTTPError
-    handler return None, and in normal use run_with_retry turns HTTP errors
-    into RetryError anyway.
+    Any failure (no releases, which GitHub reports as 404, a network error or
+    a rate limit) also gives None, so a missing release never stops the run.
     """
     release_url = f"https://api.github.com/repos/{ref.owner}/{ref.repo}/releases/latest"
     release_request = Request(
         release_url,
         headers={
             "Accept": "application/vnd.github+json",
-            "User-Agent": "ai-health-inspector/0.1",
+            "User-Agent": USER_AGENT,
         },
     )
 
@@ -91,11 +111,7 @@ def _fetch_last_release_days(ref: RepoRef, timeout_seconds: int) -> int | None:
 
     try:
         payload = run_with_retry(_operation)
-    except HTTPError as exc:
-        if exc.code == 404:
-            return None
-        return None
-    except (RetryError, URLError, TimeoutError):
+    except (HTTPError, RetryError, URLError, TimeoutError):
         return None
 
     published_at = payload.get("published_at")
@@ -114,7 +130,7 @@ def _fetch_closed_issues_count(ref: RepoRef, timeout_seconds: int) -> int | None
         search_url,
         headers={
             "Accept": "application/vnd.github+json",
-            "User-Agent": "ai-health-inspector/0.1",
+            "User-Agent": USER_AGENT,
         },
     )
 
@@ -148,6 +164,7 @@ def fetch_repo_metrics(repo_url: str, timeout_seconds: int = 8) -> RepoMetrics:
         A filled-in RepoMetrics record.
 
     Raises:
+        GitHubRepoNotFoundError: If GitHub answers 404 for the repository.
         GitHubClientError: If the URL is invalid, the main repo request fails,
             or GitHub's reply has no last-push time.
     """
@@ -158,7 +175,7 @@ def fetch_repo_metrics(repo_url: str, timeout_seconds: int = 8) -> RepoMetrics:
         api_url,
         headers={
             "Accept": "application/vnd.github+json",
-            "User-Agent": "ai-health-inspector/0.1",
+            "User-Agent": USER_AGENT,
         },
     )
 
@@ -169,9 +186,13 @@ def fetch_repo_metrics(repo_url: str, timeout_seconds: int = 8) -> RepoMetrics:
 
     try:
         payload = run_with_retry(_operation)
-    except RetryError as exc:
+    except HTTPError as exc:
+        if exc.code == 404:
+            raise GitHubRepoNotFoundError(
+                f"{REPO_NOT_FOUND_MESSAGE}: {ref.owner}/{ref.repo}"
+            ) from exc
         raise GitHubClientError(f"Failed to fetch repo metadata: {exc}") from exc
-    except (HTTPError, URLError, TimeoutError) as exc:
+    except (RetryError, URLError, TimeoutError) as exc:
         raise GitHubClientError(f"Failed to fetch repo metadata: {exc}") from exc
 
     pushed_at = payload.get("pushed_at")

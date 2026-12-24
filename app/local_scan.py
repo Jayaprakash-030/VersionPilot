@@ -241,7 +241,7 @@ def analyze_local_project(
         "project_path": str(root),
         "config_version": config.version,
         "health_score": health_score,
-        "risk_level": determine_risk_level(health_score, failed_steps),
+        "risk_level": determine_risk_level(health_score, failed_steps, security_metrics),
         "breakdown": {
             "activity_score": None,
             "dependency_score": dependency_score,

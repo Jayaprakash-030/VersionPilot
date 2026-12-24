@@ -1,14 +1,15 @@
 """Turn upgrade findings into an ordered to-do list (a migration plan) for the developer.
 
 It combines two inputs: deprecated API uses found in the code by
-deprecated_api_scanner.py, and breaking changes found in release notes by
-changelog_analyzer.py. It runs at the end of the evidence step in the agent
+deprecated_api_scanner.py, and breaking changes and deprecations found in
+release notes by changelog_analyzer.py. It runs at the end of the evidence step in the agent
 pipeline (through the tool registry's generate_migration_plan), and the plan
 goes into the final report. Main entry point: MigrationPlanner.generate_plan.
 """
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 from typing import Any, Dict, List
 
@@ -17,13 +18,17 @@ class MigrationPlanner:
     """Build a short, ordered migration plan from scanner and changelog findings using fixed rules (no AI model).
 
     Code fixes come first (priority 1), then breaking changes to review
-    (priority 2). Limits keep the plan readable: at most 8 breaking-change
-    steps in total, at most 3 per package, and at most 3 example locations
-    shown per code fix.
+    (priority 2), then deprecations to plan for (priority 3): APIs that still
+    work after the upgrade but are on their way out. Limits keep the plan
+    readable: at most 8 breaking-change steps in total and 3 per package, at
+    most 5 deprecation steps in total and 2 per package, and at most 3
+    example locations shown per code fix.
     """
 
     _MAX_BREAKING_STEPS = 8
     _MAX_BREAKING_PER_PACKAGE = 3
+    _MAX_DEPRECATION_STEPS = 5
+    _MAX_DEPRECATION_PER_PACKAGE = 2
     _MAX_SAMPLE_LOCATIONS = 3
 
     def generate_plan(
@@ -31,12 +36,14 @@ class MigrationPlanner:
         deprecated_findings: list[dict[str, Any]],
         breaking_change_analysis: dict[str, Any],
     ) -> Dict[str, Any]:
-        """Build the migration plan: deprecated-API fixes first, then the most concrete breaking changes to review.
+        """Build the migration plan: deprecated-API fixes, then breaking changes to review, then deprecations to plan for.
 
-        Only changelog findings with category "breaking_change" become steps;
-        "deprecation" findings from the changelog are not used here. Breaking
-        changes are ranked by _breaking_rank, repeated texts are dropped, and
-        the per-package and total limits are applied.
+        Changelog findings are ranked by _breaking_rank, repeated texts are
+        dropped, and the per-package and total limits are applied. A
+        changelog deprecation that names an API the code scan already
+        flagged is left out, since the code-fix step covers it. The effort
+        level counts only code fixes and breaking changes, because a
+        deprecation does not break anything yet.
 
         Args:
             deprecated_findings: Finding dicts from the deprecated API scanner.
@@ -98,12 +105,67 @@ class MigrationPlanner:
 
         steps.extend(breaking_steps)
         effort_level = self._estimate_effort(len(steps))
+        steps.extend(
+            self._build_changelog_deprecation_steps(
+                breaking_change_analysis.get("findings", []),
+                covered_symbols={str(f.get("symbol") or "") for f in deprecated_findings},
+            )
+        )
 
         return {
             "total_steps": len(steps),
             "effort_level": effort_level,
             "steps": steps,
         }
+
+    def _build_changelog_deprecation_steps(
+        self,
+        findings: list[dict[str, Any]],
+        covered_symbols: set[str],
+    ) -> list[dict[str, Any]]:
+        """Turn changelog "deprecation" findings into plan steps (type "deprecation_review", priority 3).
+
+        Each step asks the developer to move off the deprecated API before a
+        later release removes it. Findings whose text names an API the code
+        scan already found (by its last name part, such as "parse_obj") are
+        skipped. At most 5 steps in total and 2 per package.
+        """
+        short_names = {symbol.rsplit(".", 1)[-1] for symbol in covered_symbols if symbol}
+        candidates = [item for item in findings if str(item.get("category", "")) == "deprecation"]
+        candidates.sort(key=self._breaking_rank, reverse=True)
+
+        steps: list[dict[str, Any]] = []
+        seen_actions: set[str] = set()
+        per_package: dict[str, int] = {}
+        for item in candidates:
+            package = str(item.get("package") or "unknown")
+            text = str(item.get("text", "")).strip()
+            if not text or per_package.get(package, 0) >= self._MAX_DEPRECATION_PER_PACKAGE:
+                continue
+            if any(re.search(rf"\b{re.escape(name)}\b", text) for name in short_names):
+                continue
+            key = " ".join(text.casefold().split())
+            if key in seen_actions:
+                continue
+            seen_actions.add(key)
+
+            from_version = item.get("from_version")
+            to_version = item.get("to_version")
+            steps.append(
+                {
+                    "priority": 3,
+                    "type": "deprecation_review",
+                    "package": package,
+                    "action": f"Plan to move off a deprecated API before it is removed: {text}",
+                    "severity": "medium",
+                    "confidence": str(item.get("confidence") or "regex_heuristic"),
+                    "version_span": f"{from_version}→{to_version}" if from_version and to_version else None,
+                }
+            )
+            per_package[package] = per_package.get(package, 0) + 1
+            if len(steps) >= self._MAX_DEPRECATION_STEPS:
+                break
+        return steps
 
     def _build_deprecated_steps(
         self, deprecated_findings: list[dict[str, Any]]

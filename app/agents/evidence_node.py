@@ -2,8 +2,8 @@
 
 In LangGraph (a library for wiring the steps of an AI workflow into a graph), a
 node is one step and the state is the shared dictionary every node reads and
-updates. This node runs after the planner node and before the scoring node. It
-reads repo_url, repo_path and agent_plan; collects GitHub, dependency and
+updates. This node runs first, and again after each recovery pass, before the
+scoring node. It reads repo_url and repo_path; collects GitHub, dependency and
 vulnerability numbers, release notes, breaking changes, deprecated-API use in
 the code and a migration plan; and writes them to the state with a provenance
 record (where each piece came from and whether it worked). Main entry point:
@@ -36,26 +36,30 @@ def evidence_node(state: VersionPilotState) -> dict:
     provenance, and a failure is recorded instead of stopping the run.
     Steps, in order:
     1. Run the V1 pipeline: GitHub activity, dependency counts, vulnerabilities.
-    2. Fetch the repo's dependency names and versions.
+    2. Fetch the repo's dependency names and versions (skipped, like the
+       clone in step 4, when the V1 pipeline found a permanent failure such
+       as a link that is not a GitHub repository).
     3. For each dependency, fetch release notes; if there are any, have the
        LLM extract deprecation rules and scan the notes for breaking changes.
-    4. Scan the code for deprecated-API use with the extracted rules, unless
-       the planner listed "deprecated_api_scan" in skip_steps. With no
-       repo_path, the repo is cloned to a temporary folder first and deleted
-       after the scan.
+    4. Scan the code for deprecated-API use with the extracted rules. With
+       no repo_path, the repo is cloned to a temporary folder first and
+       deleted after the scan.
     5. Gather all breaking-change findings into one summary.
     6. Build a migration plan, then let the migration filter drop noisy
        steps, and work out migration_analysis_completeness.
 
-    Reads state keys: repo_url, repo_path, config_version, agent_plan,
-    provenance, failed_steps, migration_analysis_failed_steps, agent_trace,
+    Reads state keys: repo_url, repo_path, config_version, provenance, failed_steps, migration_analysis_failed_steps, agent_trace,
     telemetry.
 
     Returns:
         A dict with repo_metrics, dependency_metrics, security_metrics,
         deprecated_findings, breaking_change_analysis, migration_plan,
         migration_analysis_completeness, migration_analysis_failed_steps,
-        provenance, failed_steps, agent_trace and telemetry.
+        provenance, failed_steps, failed_reasons (an error message per
+        failed step), permanent_failure (True when the V1 pipeline says a
+        retry cannot help), transient_failed_steps (failed steps whose error
+        was a passing network problem, the only ones a retry can fix),
+        agent_trace and telemetry.
     """
     registry = ToolRegistry()
     extractor = RulesExtractor()  # handles LLM unavailability internally
@@ -106,22 +110,57 @@ def evidence_node(state: VersionPilotState) -> dict:
     for step in pipeline_result.get("failed_steps", []):
         if step not in failed_steps:
             failed_steps.append(step)
+    failed_reasons: dict[str, str] = dict(pipeline_result.get("failed_reasons") or {})
+    if pipeline_result.get("status") == "error":
+        failed_reasons["v1_pipeline"] = str(pipeline_result.get("error", ""))
+    permanent_failure = bool(pipeline_result.get("permanent_failure", False))
+    transient_failed_steps: list[str] = list(
+        pipeline_result.get("transient_failed_steps") or []
+    )
+
+    def record_failure(step: str, result: dict) -> None:
+        """Add a failed step with its error message, and note it as retryable when the tool said so."""
+        if step not in failed_steps:
+            failed_steps.append(step)
+        if result.get("error"):
+            failed_reasons[step] = str(result["error"])
+        if result.get("transient") and step not in transient_failed_steps:
+            transient_failed_steps.append(step)
+
+    # A bad link or a repository GitHub does not know will fail every
+    # network step the same way, so none of them is tried.
+    if permanent_failure:
+        skip_reason = "; ".join(
+            f"{step}: {reason}" for step, reason in failed_reasons.items()
+        ) or "permanent failure"
+        for source in ("list_dependencies", "clone_repo"):
+            provenance.append(
+                {
+                    "source": source,
+                    "timestamp": _now_iso(),
+                    "status": "skipped",
+                    "reason": skip_reason,
+                }
+            )
 
     # ------------------------------------------------------------------
     # Step 2: Fetch dependency names for per-dependency release notes
     # ------------------------------------------------------------------
-    dep_names_result = registry.fetch_dependency_names(state["repo_url"])
-    provenance.append(
-        {
-            "source": "fetch_dependency_names",
-            "timestamp": _now_iso(),
-            "status": dep_names_result.get("status", "ok"),
-        }
-    )
-    if dep_names_result.get("status") == "error":
-        failed_steps.append("fetch_dependency_names")
+    if permanent_failure:
+        dep_names_result: dict = {"status": "skipped", "dependencies": []}
+    else:
+        dep_names_result = registry.list_dependencies(state["repo_url"])
+        provenance.append(
+            {
+                "source": "list_dependencies",
+                "timestamp": _now_iso(),
+                "status": dep_names_result.get("status", "ok"),
+            }
+        )
+        if dep_names_result.get("status") == "error":
+            record_failure("list_dependencies", dep_names_result)
     record_migration_check(
-        "fetch_dependency_names", dep_names_result.get("status", "ok")
+        "list_dependencies", dep_names_result.get("status", "ok")
     )
     dependencies: list[dict] = dep_names_result.get("dependencies", [])
     dependency_names = [item["name"] for item in dependencies]
@@ -152,17 +191,33 @@ def evidence_node(state: VersionPilotState) -> dict:
             continue
 
         # LLM extracts deprecation rules and exposes whether an empty result was verified.
-        pkg_rules = extractor.build_rules_dict(name, notes_text)
-        extraction_status = extractor.last_extraction_status
-        if extraction_status not in {"ok", "unavailable", "error", "skipped"}:
+        # An odd LLM reply must not stop the run, so any error here only
+        # costs this package its rules.
+        # "partial" means some rules came back but names may be missing
+        # (a cut-off answer, or notes too long to read in full).
+        extraction_error = ""
+        extraction_warning = ""
+        try:
+            pkg_rules = extractor.build_rules_dict(name, notes_text)
+            extraction_status = extractor.last_extraction_status
+            extraction_error = getattr(extractor, "last_extraction_error", "")
+            extraction_warning = getattr(extractor, "last_extraction_warning", "")
+        except Exception as exc:  # noqa: BLE001
+            pkg_rules = {}
+            extraction_status = "error"
+            extraction_error = str(exc)
+        if extraction_status not in {"ok", "partial", "unavailable", "error", "skipped"}:
             extraction_status = "ok"
-        provenance.append(
-            {
-                "source": f"rules_extraction:{name}",
-                "timestamp": _now_iso(),
-                "status": extraction_status,
-            }
-        )
+        extraction_entry = {
+            "source": f"rules_extraction:{name}",
+            "timestamp": _now_iso(),
+            "status": extraction_status,
+        }
+        if isinstance(extraction_error, str) and extraction_error and extraction_status == "error":
+            extraction_entry["error"] = extraction_error
+        if isinstance(extraction_warning, str) and extraction_warning and extraction_status == "partial":
+            extraction_entry["warning"] = extraction_warning
+        provenance.append(extraction_entry)
         record_migration_check(f"rules_extraction:{name}", extraction_status)
         if pkg_rules:
             combined_rules.update(pkg_rules)
@@ -198,18 +253,7 @@ def evidence_node(state: VersionPilotState) -> dict:
     repo_path: str = state.get("repo_path") or ""
     cloned_tmp: str | None = None
 
-    skip_steps: list[str] = (state.get("agent_plan") or {}).get("skip_steps", [])
-
-    if "deprecated_api_scan" in skip_steps:
-        provenance.append(
-            {
-                "source": "deprecated_api_scan",
-                "timestamp": _now_iso(),
-                "status": "skipped",
-            }
-        )
-        record_migration_check("deprecated_api_scan", "skipped")
-    elif not repo_path:
+    if not repo_path and not permanent_failure:
         clone_result = registry.clone_repo(state["repo_url"])
         provenance.append(
             {
@@ -222,10 +266,10 @@ def evidence_node(state: VersionPilotState) -> dict:
             repo_path = clone_result["repo_path"]
             cloned_tmp = repo_path
         else:
-            failed_steps.append("clone_repo")
+            record_failure("clone_repo", clone_result)
             record_migration_check("deprecated_api_scan", "error")
 
-    if repo_path and "deprecated_api_scan" not in skip_steps:
+    if repo_path:
         try:
             # Use LLM-extracted rules when present; empty dict means "no rules
             # found" — do NOT fall back to the static stub JSON.
@@ -233,23 +277,24 @@ def evidence_node(state: VersionPilotState) -> dict:
                 repo_path,
                 rules=combined_rules,
             )
-            provenance.append(
-                {
-                    "source": "deprecated_api_scan",
-                    "timestamp": _now_iso(),
-                    "status": scan_result.get("status", "ok"),
-                    "rules_source": scan_result.get("rules_source", "unknown"),
-                }
-            )
+            scan_entry = {
+                "source": "deprecated_api_scan",
+                "timestamp": _now_iso(),
+                "status": scan_result.get("status", "ok"),
+                "rules_source": scan_result.get("rules_source", "unknown"),
+            }
+            if scan_result.get("skipped_files"):
+                scan_entry["skipped_files"] = list(scan_result["skipped_files"])
+            provenance.append(scan_entry)
             if scan_result.get("status") == "ok":
                 deprecated_findings = scan_result.get("findings", [])
             else:
-                failed_steps.append("deprecated_api_scan")
+                record_failure("deprecated_api_scan", scan_result)
             record_migration_check(
                 "deprecated_api_scan", scan_result.get("status", "ok")
             )
         except Exception as exc:
-            failed_steps.append("deprecated_api_scan")
+            record_failure("deprecated_api_scan", {"error": str(exc)})
             record_migration_check("deprecated_api_scan", "error")
             provenance.append(
                 {
@@ -295,7 +340,7 @@ def evidence_node(state: VersionPilotState) -> dict:
         }
     )
     if migration_result.get("status") == "error":
-        failed_steps.append("migration_planner")
+        record_failure("migration_planner", migration_result)
     record_migration_check("migration_planner", migration_result.get("status", "ok"))
     migration_plan = migration_result if migration_result.get("status") == "ok" else {}
 
@@ -354,6 +399,9 @@ def evidence_node(state: VersionPilotState) -> dict:
         "migration_analysis_failed_steps": migration_failed_steps,
         "provenance": provenance,
         "failed_steps": failed_steps,
+        "failed_reasons": failed_reasons,
+        "permanent_failure": permanent_failure,
+        "transient_failed_steps": transient_failed_steps,
         "agent_trace": trace,
         "telemetry": telemetry,
     }
