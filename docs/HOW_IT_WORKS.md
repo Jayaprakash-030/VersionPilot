@@ -1,6 +1,23 @@
-# How VersionPilot finds breaking changes
+# How VersionPilot works
 
-The details behind each step. The [README](../README.md) has the overview.
+The details behind each step. The [README](../README.md) has the overview, [AGENTS.md](../AGENTS.md) the short map of the code, and [DECISIONS.md](DECISIONS.md) the reasons behind the design.
+
+**Finding what breaks**
+- [How release notes are read](#how-release-notes-are-read)
+- [Comparing old and new code](#comparing-old-and-new-code)
+- [How the code scan works](#how-the-code-scan-works)
+- [Rules and findings: the shared data](#rules-and-findings-the-shared-data)
+
+**The modes**
+- [Scores and risk](#scores-and-risk)
+- [Agent mode](#agent-mode)
+- [The MCP server](#the-mcp-server)
+
+**Limits, evaluation and files**
+- [Known Limitations](#known-limitations)
+- [Fixture evaluation](#fixture-evaluation)
+- [MLOps Baseline](#mlops-baseline)
+- [Project Structure](#project-structure)
 
 ## How release notes are read
 
@@ -50,6 +67,111 @@ The scan reads each `.py` file's syntax tree (it never imports or runs the code)
 - **Dotted names:** `np.float_` and `mod.old_func()` are read with the real module name (`numpy.float_`).
 - **Methods called on variables:** the scan follows simple variables, so `df = pd.read_csv(path)` then `df.append(other)` is matched against `pandas.DataFrame.append`. It works out a variable's class from a class being built (`pd.DataFrame(...)`), from the package's own return types (which griffe reads, for example `read_csv` returns a DataFrame), from `y = x` and `y = x.method()`, and from annotations such as `def f(df: pd.DataFrame)`. This works for release-note rules too.
 - **Confirmed or possible:** every finding is marked `confirmed` (an imported name, or a variable whose class is known) or `possible`. A finding is `possible` when the object's class couldn't be worked out but the method name matches one that was removed, as in `rows = load_rows(); rows.iteritems()`. That only happens for distinctive names: at least 6 characters and not a name that built-in types use (`append`, `get`, `copy`, `items` and so on) or that many libraries use (`head`, `merge`, `apply` and similar), and only when the file imports the package. It's also `possible` when a value can be one of several classes and more than one of them has that name, and when a call only relies on a changed default. Reports list possible findings separately (`possible_findings`), and migration plans only use confirmed ones. In the MCP server, `check_upgrade` puts possible lines in `evidence.possible_breakages`, with the code around them, for your coding agent's AI to confirm by reading the code.
+
+## Rules and findings: the shared data
+
+Everything that finds breaking lines passes through two shapes.
+
+**Rules** are what the scanner looks for. `RulesExtractor.build_rules_dict` and `api_diff.compare_package_versions` both produce this shape, and `api_diff.merge_rules` joins them:
+
+```python
+{
+    "pandas": {                                   # the PyPI package name
+        "deprecated_symbols": {
+            "pandas.DataFrame.append": {          # the name users write
+                "replacement": "",                # what to use instead, when known
+                "severity": "high",               # high, medium or low
+                "note": "...",
+                "source": "api_diff",             # changelog, api_diff or changelog+api_diff
+                "method": True,                   # only from the comparison: it belongs to a class
+                "call_checks": [...],             # only for argument changes: flag calls, not every use
+            }
+        },
+        "type_info": {...},                       # only from the comparison: return types and class members
+    }
+}
+```
+
+- A rule with `call_checks` matches only calls that the change breaks. A rule without it matches every use of the name, and of anything under it (`pkg.old` also matches `pkg.old.attr`).
+- `merge_rules` keeps one rule per name. When both sources have it, the release notes' replacement and note win (an empty one is filled from the comparison), the higher severity wins, and `call_checks` are dropped, so the rule matches every use of the name.
+- Empty rules mean nothing is flagged. Reports then say that no rules were found, so an empty result doesn't read as "nothing breaks".
+
+**Findings** are `DeprecatedAPIFinding` records: `package`, `symbol`, `file_path`, `line`, `replacement`, `severity`, `note`, `source` and `certainty` (`confirmed` or `possible`). There is at most one finding per name per line.
+
+In the MCP server, a finding that a model judged has a different shape, a **breakage** (`app/breakage_schema.py`): `file`, `line`, `old_api`, `reason`, `release_note_line`, `replacement` and `confidence`.
+
+## Scores and risk
+
+The health score measures how well kept the dependencies are. It is separate from the code scan: breaking lines don't change it. The part scores are worked out in `app/core/pipeline.py`, the weighted total and risk cut-offs in `app/core/risk_scoring.py`, and the weights are in `config/scoring_v1.yaml`.
+
+| Part | Weight | How it is scored, from 100 |
+|---|---:|---|
+| Activity | 30% | Minus 1 per day since the last push (at most 100), 0.2 per day since the last release (at most 24) and 2 per open issue (at most 40), plus up to 15 for the share of issues closed |
+| Dependencies | 40% | Minus the percentage that are outdated. By default only a major version behind counts (`include_gap_levels`) |
+| Security | 30% | Minus 40 per critical, 20 per high, 8 per medium and 2 per low vulnerability |
+
+- **Risk:** 75 or more is `Low`, 50 or more is `Medium`, below that is `High`. Any critical or high vulnerability makes it at least `Medium`. If a key lookup failed (GitHub, dependency files, PyPI or OSV), it is `Unknown`.
+- **Data completeness** starts at 1.0 and loses the weight of each failed lookup. **Confidence** is 0.1 below it, and at most 0.5 when the risk is `Unknown`.
+- **Local folders** have no GitHub activity, so the other two weights are scaled up to fill 100%.
+- **Failures:** each failed step is listed in `failed_steps` with its message in `failed_reasons`, and the run carries on.
+- **Reused reports:** a GitHub run saves its report in `artifacts/`. The next run reuses it only when the link, mode, local copy, config contents and LLM all match and no step had failed (`build_cache_key` and `load_cached_report` in `app/main.py`). `--force` skips this. Local runs always recompute.
+
+`GITHUB_TOKEN` is sent when reading dependency files and release notes. The activity lookup (`app/core/github_client.py`) doesn't send it yet, so that one step stays on GitHub's 60-requests-an-hour limit.
+
+## Agent mode
+
+`app/agents/graph.py` wires five steps into a LangGraph graph. Each step reads the shared state (`VersionPilotState` in `app/agents/state.py`) and returns only the keys it changed.
+
+```
+evidence ──► scoring ──► critic ──► report
+   ▲                        │
+   └─────── recovery ◄──────┘   only when a retry could help, at most twice
+```
+
+1. **Evidence** (`evidence_node.py`) does all the collecting, through `ToolRegistry`:
+   - the same GitHub, PyPI and OSV checks as basic mode
+   - for each dependency: release notes, the old-vs-new comparison (up to 20 packages), rules from the notes (LLM), and pattern-matched breaking changes
+   - a shallow clone of the repo, unless `--repo-path` was given, deleted after the scan
+   - the code scan with both kinds of rule merged, then a migration plan. With an LLM key, a filter drops noisy steps that were only pattern-matched; it can't add or rewrite any
+
+   Each tool leaves a `provenance` record with its status, so the report can say what it is based on.
+2. **Scoring** (`scoring_node.py`) applies the formulas above, then subtracts any recovery penalty from the confidence. No LLM.
+3. **Critic** (`critic_node.py`) looks for results that contradict themselves, using three fixed checks that always run: a score above 80 when a lookup failed, a perfect dependency score when the dependency files couldn't be read, and `Low` risk with a critical or high vulnerability. With a key, the LLM is asked too, and it can add a failure but not overrule a fixed check.
+4. **Recovery** (`recovery_node.py`) clears the failure records, takes 0.2 off the confidence and goes back to evidence. `should_retry_or_report` only sends a run here when the critic failed it and at least one lookup failed on a passing network problem (a timeout, a dropped connection, a rate limit or a server error). A bad URL or a missing repository goes straight to the report.
+5. **Report** (`report_node.py`) builds a complete report from the state with no LLM. With a key, the LLM's summary, findings and steps replace the template's one field at a time, and only when they match the evidence. Score, risk, security counts and data quality always come from the state. If the critic never passed, the risk reads `Unverified`. If a key lookup failed, the health score is left out.
+
+For example, a repository that doesn't exist goes evidence, scoring, critic, report, with no retry: the per-dependency work, the clone and the scan are skipped, the empty data scores above 80, the critic fails it, and the report reads `Unverified` with no health score.
+
+If the graph itself fails, the CLI runs basic mode instead and marks the report with `agent_fallback`.
+
+**LLM calls** all go through `LLMClient` in `app/agents/llm_client.py`, which picks the provider, retries, counts tokens and estimates cost. Each call is marked for LangSmith tracing. Four steps use it: the rules extractor, the migration filter, the critic and the report.
+
+## The MCP server
+
+`app/mcp_server/server.py` registers the five functions in `tools.py` as read-only tools and one prompt. Each tool returns a plain dict with a `status`; on `error` it also gives a `next_step` hint. How to set it up and what each tool does is in [USAGE.md](USAGE.md#mcp-server-claude-code-and-cursor).
+
+It differs from the CLI in one main way: **VersionPilot gathers the evidence and the editor's own AI decides what breaks.** So it needs no key, and it doesn't use the agent graph.
+
+What `check_upgrade` does:
+
+1. Reads the project's pinned version and fetches the release notes from there to the target version.
+2. Pulls the breaking and deprecation lines out of the notes by pattern, and the API names those lines mention.
+3. Lists every line of the project that imports or uses the package, and marks the ones that use a named API (`mentioned_in_notes`).
+4. Compares the two versions' code and scans the project with those rules. Confirmed lines go in `api_diff_breakages`, possible ones in `evidence.possible_breakages`.
+5. Returns it all with instructions, the answer shape and an upgrade risk worked out by plain code (`judging.upgrade_risk`).
+
+Who fills in `breakages` depends on `VERSIONPILOT_MCP_JUDGE`:
+
+| Value | What happens | `judged_by` |
+|---|---|---|
+| `auto` (default) | If the editor supports MCP sampling, `sampling.py` sends the evidence to the editor's model and checks the answer. Otherwise the evidence goes back as it is | `client_model` or `calling_agent` |
+| `agent` | The evidence always goes back for the calling agent to judge | `calling_agent` |
+| `server` | VersionPilot's own LLM key extracts rules from the notes, and the code scan finds the lines | `server_llm`, or `calling_agent` when that finds nothing |
+
+- **Checking answers:** `validate_breakages` keeps a finding only when it is well formed, points at a line that was in the evidence, and quotes a release-note line (or comparison line) that is really there. Dropped findings are listed with the reason. If a model named breakages and all of them were dropped, the result goes back to the calling agent, because an empty list would read as "nothing breaks".
+- **Limits:** replies are cut to 100 KB (`fit_reply`), and `reply_truncated` says what was left out.
+- **Safety:** file paths must stay inside the project folder (`project.py`). Fields holding text from release notes or code are named in `untrusted_fields`.
+- `tools.py` doesn't import the MCP SDK, so the tools can be tested and called without the `mcp` extra.
 
 ## Known Limitations
 
@@ -107,7 +229,10 @@ python -m pipelines.promote_model
 ```
 
 The gate validates the registry, checks the current evaluation artifacts, and
-runs focused evaluation unit tests.
+runs focused evaluation unit tests. The artifacts (`eval/*_report.json`) are
+git-ignored, so in a fresh clone the gate fails until you create them with the
+`--output` commands in [EVAL_REPORT.md](../eval/EVAL_REPORT.md). The rules
+extraction and migration ones need an LLM key.
 
 ## Project Structure
 
@@ -122,6 +247,7 @@ app/
 │   ├── dependency_freshness.py  version-aware outdated detection
 │   ├── local_project.py    finds and reads dependency files in a local folder
 │   ├── vulnerability_scanner.py  OSV batch security scan
+│   ├── http.py             the User-Agent sent with every request
 │   └── retry.py            exponential backoff with jitter
 ├── analysis/           Phase 2 differentiator tools
 │   ├── deprecated_api_scanner.py  AST scanner for deprecated symbols and broken calls
@@ -164,9 +290,13 @@ eval/
   evaluate_*.py           focused evaluations (scanner, rules, scoring, migrations, reliability, groundedness)
   fixtures/               evaluation fixtures
   agent_runs/             saved agent-mode reports
+  benchmark/              43 real upgrades with the lines each project changed
   EVAL_REPORT.md          published evaluation results
 
 docs/
+  HOW_IT_WORKS.md         this file
+  USAGE.md                setup, keys, options and MCP tools
+  DECISIONS.md            design choices and the reasons for them
   EVALUATION_PLAN.md      evaluation methodology
 
 pipelines/

@@ -162,8 +162,9 @@ The current promotion gate is implemented in `pipelines/promote_model.py`.
 - Dependency discovery searches nested `requirements.txt` and `pyproject.toml`
   files, but does not parse `setup.py`, `setup.cfg`, `Pipfile`, lockfiles, or
   non-Python manifests.
-- Release notes are fetched for the latest available package version, not the
-  full release-note range between the pinned version and latest version.
+- Release notes cover every release between the pinned and target versions, but
+  very long ranges are trimmed, and a dependency with no lower bound only gets
+  the latest release's notes.
 - Deprecated API scanning does not resolve symbols introduced only through
   wildcard imports such as `from package import *`.
 - Scanner accuracy uses manually verified rules, so it measures scanner behavior

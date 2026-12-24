@@ -9,8 +9,8 @@ VersionPilot needs Python 3.11 or newer. It isn't on PyPI yet, so install it fro
 ```bash
 pip install "git+https://github.com/Jayaprakash-030/VersionPilot"
 
-# With the MCP server for Claude Code or Cursor
-pip install "versionpilot[mcp] @ git+https://github.com/Jayaprakash-030/VersionPilot"
+# With the MCP server for Claude Code or Cursor, and the comparison it uses
+pip install "versionpilot[mcp,api-diff] @ git+https://github.com/Jayaprakash-030/VersionPilot"
 
 # With the old-vs-new API comparison (adds griffe)
 pip install "versionpilot[api-diff] @ git+https://github.com/Jayaprakash-030/VersionPilot"

@@ -68,7 +68,7 @@ PyPI, OSV, GitHub ──────────► health score and risk level
 - **The code scan** reads your code's syntax tree and follows each imported name and simple variable to the lines that use it. A finding is `confirmed` when the code clearly uses that API, or `possible` when only a method name matches.
 - **Agent mode** runs these steps as a LangGraph graph: evidence, scoring, a critic that checks the result, a recovery step that retries failed lookups, and a report in which every finding traces back to evidence.
 
-The details are in [docs/HOW_IT_WORKS.md](docs/HOW_IT_WORKS.md).
+The details are in [docs/HOW_IT_WORKS.md](docs/HOW_IT_WORKS.md). To work on the code, by hand or with a coding agent, start from [AGENTS.md](AGENTS.md).
 
 ---
 
