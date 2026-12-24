@@ -20,7 +20,7 @@ import re
 from app import prompts
 from app.agents.state import VersionPilotState
 from app.agents.llm_client import LLMClient, merge_llm_usage
-from app.agents.untrusted import untrusted_block
+from app.prompts import untrusted_block
 from app.core.pipeline import KEY_DATA_STEPS
 
 # The wording lives in app/prompts.py with every other prompt.

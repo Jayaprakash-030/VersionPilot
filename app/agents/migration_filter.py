@@ -14,7 +14,7 @@ import json
 from typing import Any
 
 from app import prompts
-from app.agents.untrusted import untrusted_block
+from app.prompts import untrusted_block
 from app.agents.llm_client import LLMClient, merge_llm_usage
 
 # The wording lives in app/prompts.py with every other prompt.
