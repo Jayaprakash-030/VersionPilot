@@ -445,6 +445,7 @@ def test_suggest_fix_from_import_keeps_local_name(sample_project):
 
 
 def test_suggest_fix_does_not_guess_method_names(tmp_path):
+    (tmp_path / "requirements.txt").write_text("pandas==1.5.0\n", encoding="utf-8")
     (tmp_path / "a.py").write_text("df = df.append(other)\n", encoding="utf-8")
     result = tools.suggest_fix(str(tmp_path), "a.py", 1, "pandas.DataFrame.append", "pandas.concat")
     assert result["after"] is None

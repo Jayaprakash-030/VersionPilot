@@ -118,7 +118,7 @@ async def check_upgrade(
     parsed = judging.parse_check_upgrade_reply(text, result) if text else None
     if parsed is not None:
         judging.apply_check_upgrade_judgment(result, *parsed)
-    return result
+    return tools.fit_reply(result)
 
 
 async def suggest_fix(
