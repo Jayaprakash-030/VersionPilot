@@ -64,11 +64,15 @@ def offline(monkeypatch):
         ],
     )
 
-    def fake_notes(package, version=None):
+    def fake_notes(package, version=None, to_version=None, **kwargs):
         return {
             "package": package,
             "status": "ok",
             "source": "github_release_span",
+            "versions_in_range": ["1.5.0", "2.0.0"],
+            "versions_with_notes": ["2.0.0"],
+            "versions_without_notes": ["1.5.0"],
+            "versions_truncated": [],
             "from_version": "1.4.0",
             "to_version": "2.0.0",
             "latest_version": "2.0.0",
@@ -77,7 +81,7 @@ def offline(monkeypatch):
             "version_spec": version,
         }
 
-    monkeypatch.setattr(tools, "fetch_dependency_release_notes", fake_notes)
+    monkeypatch.setattr(tools, "fetch_release_notes_for_range", fake_notes)
     return latest
 
 
@@ -243,23 +247,41 @@ def test_get_breaking_changes_validates_versions(offline):
     assert tools.get_breaking_changes("", "1.0")["status"] == "error"
 
 
-def test_get_breaking_changes_uses_span_for_older_target(offline, monkeypatch):
+def test_get_breaking_changes_passes_target_to_range_fetch(offline, monkeypatch):
     calls = {}
 
-    def fake_span(repo, lo, hi):
-        calls["args"] = (repo, lo, hi)
-        return "- Removed `oldlib.thing` support completely in this version."
+    def fake_range(package, from_version, to_version=None, **kwargs):
+        calls["args"] = (package, from_version, to_version)
+        return {
+            "status": "ok",
+            "source": "changelog_file",
+            "from_version": "1.4.0",
+            "to_version": "1.9.0",
+            "upstream_repo_url": "https://github.com/example/oldlib",
+            "notes_text": "- Removed `oldlib.thing` support completely in this version.",
+            "versions_in_range": ["1.5.0", "1.9.0"],
+            "versions_without_notes": [],
+            "versions_truncated": [],
+        }
 
-    monkeypatch.setattr(tools, "fetch_release_notes_span", fake_span)
+    monkeypatch.setattr(tools, "fetch_release_notes_for_range", fake_range)
     result = tools.get_breaking_changes("oldlib", "1.4.0", "1.9.0")
-    assert calls["args"] == ("https://github.com/example/oldlib", "1.4.0", "1.9.0")
+    assert calls["args"] == ("oldlib", "1.4.0", "1.9.0")
     assert result["to_version"] == "1.9.0"
+    assert result["notes_source"] == "changelog_file"
     assert len(result["breaking_changes"]) == 1
+
+
+def test_get_breaking_changes_reports_range_coverage(offline):
+    result = tools.get_breaking_changes("oldlib", "1.4.0")
+    assert result["versions_in_range"] == ["1.5.0", "2.0.0"]
+    assert result["versions_without_notes"] == ["1.5.0"]
+    assert result["versions_truncated"] == []
 
 
 def test_get_breaking_changes_unknown_package(monkeypatch):
     monkeypatch.setattr(
-        tools, "fetch_dependency_release_notes", lambda p, v=None: {"status": "not_found"}
+        tools, "fetch_release_notes_for_range", lambda p, v=None, t=None, **k: {"status": "not_found"}
     )
     assert tools.get_breaking_changes("nope", "1.0")["status"] == "error"
 
@@ -288,6 +310,8 @@ def test_check_upgrade_without_key_returns_evidence_pack(sample_project, offline
     assert result["judged_by"] == "calling_agent"
     assert result["breakages"] == []
     assert "you decide which lines break" in result["instructions"]
+    assert result["evidence"]["versions_without_notes"] == ["1.5.0"]
+    assert "versions_without_notes" in result["instructions"]
     assert "rules_status" not in result
 
     evidence = result["evidence"]
@@ -364,8 +388,8 @@ def test_check_upgrade_unknown_and_unpinned(sample_project, offline):
 def test_check_upgrade_up_to_date(sample_project, monkeypatch):
     monkeypatch.setattr(
         tools,
-        "fetch_dependency_release_notes",
-        lambda p, v=None: {"status": "up_to_date", "to_version": "1.4.0", "latest_version": "1.4.0"},
+        "fetch_release_notes_for_range",
+        lambda p, v=None, t=None, **k: {"status": "up_to_date", "to_version": "1.4.0", "latest_version": "1.4.0"},
     )
     result = tools.check_upgrade(str(sample_project), "oldlib")
     assert result["up_to_date"] is True
@@ -452,8 +476,8 @@ def test_upgrade_plan_prompt_mentions_tools():
 def test_get_breaking_changes_says_when_no_notes(monkeypatch):
     monkeypatch.setattr(
         tools,
-        "fetch_dependency_release_notes",
-        lambda p, v=None: {
+        "fetch_release_notes_for_range",
+        lambda p, v=None, t=None, **k: {
             "status": "ok",
             "source": "none",
             "from_version": "1.0",

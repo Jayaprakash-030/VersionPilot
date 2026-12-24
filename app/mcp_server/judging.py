@@ -40,7 +40,8 @@ behaviour between from_version and to_version. Use only what the evidence says; 
 it does not settle a line, list it as "needs review" instead of guessing.
 4. For each line that breaks, note file, line, old API, replacement and the release-note \
 line you relied on, then call suggest_fix with them.
-5. If release_notes_truncated is true or the notes are empty, read the changelog at \
+5. If release_notes_truncated is true, the notes are empty, or evidence.versions_without_notes \
+or evidence.versions_truncated list any releases, read the changelog for those releases at \
 source_link before deciding."""
 
 CLIENT_MODEL_INSTRUCTIONS = """\

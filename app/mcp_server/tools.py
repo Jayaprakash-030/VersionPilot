@@ -25,8 +25,7 @@ from app.analysis.changelog_analyzer import ChangelogAnalyzer
 from app.analysis.deprecated_api_scanner import DeprecatedAPIScanner
 from app.analysis.release_notes_fetcher import (
     ReleaseNotesFetcherError,
-    fetch_dependency_release_notes,
-    fetch_release_notes_span,
+    fetch_release_notes_for_range,
     resolve_pin_lower_bound,
 )
 from app.core.dependency_freshness import (
@@ -222,45 +221,38 @@ def _releases_link(upstream_repo_url: str | None, package: str) -> str:
 def _fetch_notes(
     package: str, from_version: str | None, to_version: str | None
 ) -> dict[str, Any]:
-    """Fetch release notes between two versions (to_version None means latest).
+    """Fetch the release notes for every version between from_version and to_version (None means latest).
 
-    First gets the notes from from_version up to the latest release
-    (fetch_dependency_release_notes). If an earlier to_version is asked for,
-    and both the GitHub repo and a starting version are known, the text is
-    replaced with only the notes between the two versions
-    (fetch_release_notes_span); if that range fetch fails, the text is empty
-    and source is "none". If the repo or starting version is unknown, the
-    notes up to the latest release come back even though another to_version
-    was asked for. Used by get_breaking_changes and check_upgrade.
+    Uses fetch_release_notes_for_range, which reads GitHub releases, changelog
+    files and PyPI for each version the upgrade crosses, so a big jump such as
+    1.10 to 2.0 includes the notes of every release in between. Used by
+    get_breaking_changes and check_upgrade.
 
     Returns:
-        The fetcher's dict, with keys such as status ("ok", "up_to_date" or
-        "not_found"), from_version, to_version, latest_version,
-        upstream_repo_url, source and notes_text.
+        The fetcher's dict, with keys such as status ("ok", "up_to_date",
+        "not_found" or "no_notes_available"), from_version, to_version,
+        latest_version, upstream_repo_url, source, notes_text,
+        versions_in_range, versions_without_notes and versions_truncated.
 
     Raises:
         ReleaseNotesFetcherError: If PyPI cannot be reached or gives a bad reply.
     """
-    meta = fetch_dependency_release_notes(package, from_version)
-    if meta.get("status") == "not_found":
-        return meta
+    return fetch_release_notes_for_range(package, from_version, to_version)
 
-    latest = meta.get("latest_version")
-    upstream = meta.get("upstream_repo_url")
-    from_resolved = resolve_pin_lower_bound(from_version)
-    if to_version and latest and to_version != latest and upstream and from_resolved:
-        try:
-            span = fetch_release_notes_span(upstream, from_resolved, to_version)
-        except ReleaseNotesFetcherError:
-            span = ""
-        meta = {
-            **meta,
-            "status": "ok",
-            "to_version": to_version,
-            "source": "github_release_span" if span.strip() else "none",
-            "notes_text": span,
-        }
-    return meta
+
+def _range_coverage(notes: dict[str, Any]) -> dict[str, Any]:
+    """Say which versions in the upgrade range had notes, so the reader knows what the evidence covers.
+
+    Returns:
+        versions_in_range (the releases the upgrade crosses),
+        versions_without_notes (releases no source had notes for) and
+        versions_truncated (releases left out to keep the notes short).
+    """
+    return {
+        "versions_in_range": list(notes.get("versions_in_range") or []),
+        "versions_without_notes": list(notes.get("versions_without_notes") or []),
+        "versions_truncated": list(notes.get("versions_truncated") or []),
+    }
 
 
 def _changelog_findings(package: str, notes: dict[str, Any]) -> dict[str, Any]:
@@ -394,7 +386,13 @@ def scan_project(project_path: str, include_minor: bool = False) -> dict[str, An
 def get_breaking_changes(
     package: str, from_version: str, to_version: str | None = None
 ) -> dict[str, Any]:
-    """Breaking changes and deprecations in a package's release notes between two versions."""
+    """Breaking changes and deprecations in a package's release notes between two versions.
+
+    The notes cover every release from from_version up to to_version (the
+    latest when None), and the reply lists which of those releases had no
+    notes (versions_without_notes) or were cut to keep the notes short
+    (versions_truncated).
+    """
     if not package or not package.strip():
         return _error("package is empty", "Pass a PyPI package name, e.g. 'pydantic'.")
     if not from_version or resolve_pin_lower_bound(from_version) is None:
@@ -438,6 +436,7 @@ def get_breaking_changes(
         "to_version": notes.get("to_version"),
         "notes_source": notes.get("source"),
         "source_link": _releases_link(notes.get("upstream_repo_url"), package),
+        **_range_coverage(notes),
         "breaking_changes": findings["breaking_changes"][:MAX_LIST_ITEMS],
         "deprecations": findings["deprecations"][:MAX_LIST_ITEMS],
         "names_in_notes": {kind: sorted(names) for kind, names in named.items()},
@@ -523,7 +522,10 @@ def check_upgrade(
     Returns:
         A dict with status, project_path, package, from_version, to_version,
         source_link, notes_source, judged_by, instructions, breakages,
-        breakage_count, evidence, scores and next_step; or an error dict.
+        breakage_count, evidence (which also lists versions_in_range,
+        versions_without_notes and versions_truncated, so the caller knows
+        which releases the notes cover), scores and next_step; or an error
+        dict.
     """
     try:
         root = resolve_project_path(project_path)
@@ -601,6 +603,7 @@ def check_upgrade(
             "names_in_notes": {kind: sorted(names) for kind, names in named.items()},
             "release_notes_excerpt": notes_text[:NOTES_EXCERPT_CHARS],
             "release_notes_truncated": len(notes_text) > NOTES_EXCERPT_CHARS,
+            **_range_coverage(notes),
             "usage_sites": sites[:MAX_USAGE_SITES],
             "usage_sites_truncated": len(sites) > MAX_USAGE_SITES,
             "usage_site_count": len(sites),
