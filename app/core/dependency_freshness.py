@@ -115,3 +115,49 @@ def count_outdated_dependencies(
             outdated += 1
 
     return outdated
+
+
+def check_dependency_freshness(
+    dependencies: list[DependencySpec],
+    timeout_seconds: int = 8,
+    include_gap_levels: set[str] | frozenset[str] | None = None,
+) -> list[dict]:
+    """Compare each dependency with its latest PyPI release, one row per dependency.
+
+    Each row is ``{"name", "current_version", "latest_version", "gap_level",
+    "outdated", "status"}``. ``status`` is ``"ok"``, ``"unpinned"`` (no version
+    to compare), ``"not_found"`` (no PyPI release found) or ``"lookup_failed"``.
+    """
+    policy = include_gap_levels if include_gap_levels is not None else DEFAULT_OUTDATED_GAP_POLICY
+    rows: list[dict] = []
+    for dep in dependencies:
+        row = {
+            "name": dep.name,
+            "current_version": dep.version,
+            "latest_version": None,
+            "gap_level": "none",
+            "outdated": False,
+            "status": "ok",
+        }
+        if not dep.version:
+            row["status"] = "unpinned"
+            rows.append(row)
+            continue
+
+        try:
+            latest = _fetch_latest_pypi_version(dep.name, timeout_seconds=timeout_seconds)
+        except DependencyFreshnessError:
+            row["status"] = "lookup_failed"
+            rows.append(row)
+            continue
+        if not latest:
+            row["status"] = "not_found"
+            rows.append(row)
+            continue
+
+        row["latest_version"] = latest
+        row["gap_level"] = _version_gap_level(dep.version, latest)
+        row["outdated"] = row["gap_level"] in policy
+        rows.append(row)
+
+    return rows
