@@ -1,3 +1,13 @@
+"""Uses an LLM to drop low-value guesses from the migration plan before it reaches the report.
+
+LLM means large language model. The migration plan (the list of suggested
+upgrade steps) includes steps guessed from release notes by text patterns
+(regular expressions). Many are noise, such as CI or docs changes. This file
+asks the LLM which of those guessed steps to keep; it never adds or rewrites
+steps, and other steps always stay. Called by the evidence node near the end
+of its work. Main entry point: filter_migration_plan.
+"""
+
 from __future__ import annotations
 
 import json
@@ -33,7 +43,7 @@ Return JSON only with this exact schema:
 
 
 def _estimate_effort(step_count: int) -> str:
-    """Keep effort buckets aligned with the deterministic planner."""
+    """Label the work as "low" (2 steps or fewer), "medium" (up to 6) or "high" (more); same buckets as analysis/migration_planner.py."""
     if step_count <= 2:
         return "low"
     if step_count <= 6:
@@ -46,7 +56,29 @@ def filter_migration_plan(
     migration_plan: dict[str, Any],
     telemetry: dict[str, Any],
 ) -> dict[str, Any]:
-    """Filter heuristic migration steps with an LLM, preserving deterministic fallback."""
+    """Ask the LLM which pattern-guessed migration steps to keep, and remove the rest.
+
+    Only steps of type "breaking_change_review" with confidence
+    "regex_heuristic" are candidates; each gets an id like "step-3" (its
+    position in the plan, counting from 1). All other steps are always kept.
+    The LLM returns the ids to keep; ids it invents are ignored. Kept steps
+    stay in their original order, and the plan's total_steps and
+    effort_level are recalculated. If there are no candidates or no API key,
+    the plan comes back unchanged with status "skipped". If the call fails or
+    the answer has the wrong shape, the plan comes back with its steps
+    unchanged, an "llm_filter" note marked "fallback", and status "error".
+
+    Args:
+        repo_url: GitHub URL of the repo, passed to the LLM for context.
+        migration_plan: The plan from the migration planner; may be empty.
+        telemetry: The run's telemetry dict; token use is added to a copy.
+
+    Returns:
+        A dict with status ("ok", "skipped" or "error"), reason,
+        migration_plan (the filtered or unchanged plan), telemetry,
+        kept_count, dropped_count and candidate_count. When skipped for lack
+        of an LLM, or on error, kept_count equals the number of candidates.
+    """
     steps = list((migration_plan or {}).get("steps") or [])
     heuristic_candidates: list[tuple[int, dict[str, Any], str]] = []
     for idx, step in enumerate(steps):

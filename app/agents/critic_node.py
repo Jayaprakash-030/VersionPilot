@@ -1,3 +1,14 @@
+"""The critic node: checks that the scores make sense before the report is written.
+
+In LangGraph (a library for wiring the steps of an AI workflow into a graph), a
+node is one step and the state is the shared dictionary every node reads and
+updates. This node runs after the scoring node. It looks for suspicious
+combinations, such as a high score built on missing data, using an LLM (large
+language model) when one is configured and fixed rules otherwise. It writes
+critic_passed and critic_feedback; the graph then goes to the report node if
+it passed, or to the recovery node if not. Main entry point: critic_node.
+"""
+
 from __future__ import annotations
 
 import json
@@ -27,7 +38,19 @@ If no red flags are found, return {"passed": true, "feedback": ""}.
 
 
 def _deterministic_check(state: VersionPilotState) -> tuple[bool, str]:
-    """Applies simple rule-based checks when LLM is unavailable."""
+    """Run three fixed consistency checks, used when the LLM is missing or its answer is unusable.
+
+    The checks, in order (the first one that fails is reported):
+    1. Health score above 80 while any data-collection step failed.
+    2. Dependency parsing (or the whole V1 pipeline) failed, zero
+       dependencies were counted, yet the dependency score is 100 or more.
+    3. Any critical or high vulnerabilities while the risk label is "low"
+       (or "healthy", a label the scoring code never produces).
+
+    Returns:
+        A pair (passed, feedback): True and "" when all checks pass, else
+        False and a short sentence describing the problem.
+    """
     failed_steps = state.get("failed_steps", [])
     health_score = state.get("health_score", 0.0)
     breakdown = state.get("breakdown", {})
@@ -69,7 +92,23 @@ def _deterministic_check(state: VersionPilotState) -> tuple[bool, str]:
 
 
 def critic_node(state: VersionPilotState) -> dict:
-    """LLM node: validates analysis consistency. Falls back to deterministic checks."""
+    """Decide whether the scored results are consistent enough to report.
+
+    When an API key is set, sends the scores, failed steps and metrics to the
+    LLM and expects JSON with a true/false "passed" and a text "feedback". If
+    there is no key, the call fails, or the answer has the wrong shape, it
+    uses _deterministic_check instead. The agent_trace entry records which
+    path was taken ("complete", or "fallback" with reason "llm_error" or
+    "llm_unavailable").
+
+    Reads state keys: health_score, risk_level, breakdown, failed_steps,
+    dependency_metrics, security_metrics, data_completeness,
+    confidence_score, agent_trace, telemetry.
+
+    Returns:
+        A dict with critic_passed, critic_feedback, agent_trace and
+        telemetry (with LLM token use added when the LLM answered).
+    """
     trace = list(state.get("agent_trace", []))
     telemetry = dict(state.get("telemetry") or {})
 

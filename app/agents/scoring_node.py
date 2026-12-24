@@ -1,3 +1,14 @@
+"""The scoring node: turns the evidence node's raw numbers into a health score, risk label and confidence.
+
+In LangGraph (a library for wiring the steps of an AI workflow into a graph), a
+node is one step and the state is the shared dictionary every node reads and
+updates. This node runs after the evidence node (and again after each recovery
+pass), reads repo_metrics, dependency_metrics, security_metrics, failed_steps
+and confidence_penalty, and writes health_score, risk_level, breakdown,
+data_completeness and confidence_score for the critic node that runs next. It
+reuses the scoring code in app/core. Main entry point: scoring_node.
+"""
+
 from __future__ import annotations
 
 from dataclasses import asdict
@@ -27,7 +38,24 @@ _SEC_DEFAULTS = {"critical": 0, "high": 0, "medium": 0, "low": 0}
 
 
 def scoring_node(state: VersionPilotState) -> dict:
-    """Deterministic node: computes health score from evidence node metrics."""
+    """Compute the health score, risk label and confidence from the collected metrics.
+
+    This node uses no LLM (large language model); it is plain rules. It fills
+    any missing metric with a safe default (zero, or None for days since last
+    release), builds the core metric records, scores activity, dependencies
+    and security, and combines them with the weights in the scoring config.
+    The risk label is "Unknown" when a key data-collection step failed. The
+    confidence score is the core confidence minus the recovery penalty, never
+    below 0.
+
+    Reads state keys: config_version, repo_metrics, dependency_metrics,
+    security_metrics, failed_steps, confidence_penalty, agent_trace.
+
+    Returns:
+        A dict with health_score, risk_level, breakdown (the component scores
+        as a plain dict), data_completeness, confidence_score and agent_trace
+        (one "scoring" entry added).
+    """
     config_version = state.get("config_version", "config/scoring_v1.yaml")
     config = load_scoring_config(config_version)
 

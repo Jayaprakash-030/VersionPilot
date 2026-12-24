@@ -1,3 +1,14 @@
+"""The report node: the last step of the agent pipeline, which writes the final report.
+
+In LangGraph (a library for wiring the steps of an AI workflow into a graph), a
+node is one step and the state is the shared dictionary every node reads and
+updates. This node runs after the critic passes, or after the retry limit is
+reached. It asks an LLM (large language model) for a written summary, but
+fills every factual field (score, findings, recommendations, data quality)
+from the state itself so the LLM cannot change them. It writes final_report.
+Main entry point: report_node; _template_report builds the non-LLM version.
+"""
+
 from __future__ import annotations
 
 import json
@@ -47,7 +58,12 @@ Rules:
 
 
 def _deprecated_api_rules_source(state: VersionPilotState) -> str:
-    """Return the provenance rules_source used for the deprecated API scan."""
+    """Return where the deprecated-API scan got its rules ("dynamic", "no_rules_extracted" or "unknown").
+
+    Looks through the provenance records from newest to oldest for the
+    deprecated_api_scan entry; returns "unknown" if the scan never ran or
+    left no rules_source.
+    """
     for entry in reversed(state.get("provenance") or []):
         if entry.get("source") == "deprecated_api_scan":
             return entry.get("rules_source", "unknown")
@@ -55,7 +71,7 @@ def _deprecated_api_rules_source(state: VersionPilotState) -> str:
 
 
 def _rules_source_notice(state: VersionPilotState) -> str:
-    """Optional notice when no dynamic deprecation rules were extracted."""
+    """Return a sentence for the summary saying no deprecation rules came from release notes, or "" otherwise."""
     if _deprecated_api_rules_source(state) != "no_rules_extracted":
         return ""
     return (
@@ -65,7 +81,18 @@ def _rules_source_notice(state: VersionPilotState) -> str:
 
 
 def _deduped_key_findings(deprecated_findings: list[dict]) -> list[dict]:
-    """Collapse repeated AST hits into one finding per package/symbol."""
+    """Merge repeated deprecated-API hits into one key finding per package and symbol.
+
+    The code scan (which reads the code's AST, its parsed structure) can
+    report the same outdated function many times. This groups the hits by
+    (package, symbol), keeps the first one's location as an example and its
+    severity, counts the rest, and keeps the order in which each group first
+    appeared.
+
+    Returns:
+        A list of report findings, each with "finding" (text), "evidence"
+        (package and count) and "severity".
+    """
     groups: dict[tuple[str, str], dict] = {}
     order: list[tuple[str, str]] = []
     for finding in deprecated_findings:
@@ -109,7 +136,18 @@ def _deduped_key_findings(deprecated_findings: list[dict]) -> list[dict]:
 
 
 def _split_migration_outputs(steps: list[dict]) -> tuple[list[dict], list[dict]]:
-    """Map migration-plan steps into verified recommendations vs upstream hints."""
+    """Split migration-plan steps into verified recommendations and unverified upstream hints.
+
+    A step counts as verified when its type is "deprecated_api_replacement"
+    or its confidence is "ast_scan", meaning it was found in the project's
+    own code. Everything else (for example, guesses from release notes)
+    becomes an upstream hint. Each item gets the step's action, a priority
+    ("high" if the step's severity is high, else "medium") and a reason
+    string listing type, package, confidence, version span and count.
+
+    Returns:
+        A pair (migration_recommendations, upstream_breaking_change_hints).
+    """
     migration_recommendations: list[dict] = []
     upstream_breaking_change_hints: list[dict] = []
     for step in steps:
@@ -138,7 +176,23 @@ def _split_migration_outputs(steps: list[dict]) -> tuple[list[dict], list[dict]]
 
 
 def _template_report(state: VersionPilotState, effective_risk: str | None = None) -> dict:
-    """Template-based fallback when LLM is unavailable."""
+    """Build the full report from state alone, with no LLM.
+
+    Used as the whole report when the LLM is missing or fails, and also by
+    report_node every time to supply the factual fields. The summary is a
+    fixed sentence with the score, risk, finding counts and data
+    completeness.
+
+    Args:
+        state: The shared run state.
+        effective_risk: Risk label to show; when None or "", the state's
+            risk_level is used.
+
+    Returns:
+        A report dict with summary, health_score, risk_level, key_findings,
+        migration_recommendations, upstream_breaking_change_hints and
+        data_quality.
+    """
     published_risk = effective_risk or state.get("risk_level", "unknown")
     migration_plan = state.get("migration_plan") or {}
     steps = migration_plan.get("steps", [])
@@ -176,7 +230,32 @@ def _template_report(state: VersionPilotState, effective_risk: str | None = None
 
 
 def report_node(state: VersionPilotState) -> dict:
-    """LLM node: synthesizes grounded final report. Falls back to template when LLM unavailable."""
+    """Write the final report, using the LLM for the wording and the state for every fact.
+
+    If the critic never passed, the risk label is replaced by "Unverified".
+    When an API key is set, the LLM gets all the evidence and must return
+    JSON with at least summary, key_findings and migration_recommendations;
+    otherwise, or on any error, _template_report is used. Then, in both
+    cases, run_id, health_score, key_findings, migration_recommendations,
+    upstream_breaking_change_hints, data_quality, risk_level and a "critic"
+    section (passed, feedback, retry_count) are overwritten from the state,
+    so in practice the LLM only contributes the summary text (and any extra
+    keys it adds). If the critic never passed, the summary is also replaced
+    by the template summary. If no deprecation rules were extracted, a
+    notice is added to the summary when missing. The telemetry is copied
+    into the report.
+
+    Reads state keys: risk_level, critic_passed, critic_feedback,
+    retry_count, run_id, repo_url, health_score, breakdown,
+    deprecated_findings, breaking_change_analysis, migration_plan,
+    security_metrics, failed_steps, data_completeness, confidence_score,
+    migration_analysis_completeness, migration_analysis_failed_steps,
+    provenance, agent_trace, telemetry.
+
+    Returns:
+        A dict with final_report, agent_trace (one "report" entry added) and
+        telemetry.
+    """
     trace = list(state.get("agent_trace", []))
     telemetry = dict(state.get("telemetry") or {})
     final_report = None
