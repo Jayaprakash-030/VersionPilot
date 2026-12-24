@@ -18,3 +18,8 @@ vpilot/
 Claude.md
 v3plan.md
 FIXES.md
+
+# Packaging build output
+build/
+dist/
+*.egg-info/

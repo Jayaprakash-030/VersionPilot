@@ -83,9 +83,34 @@ def _parse_simple_yaml(path: Path) -> ScoringConfig:
     )
 
 
+def _resolve_config_path(config_path: str) -> Path:
+    """Find a config file: as given, then in the repo checkout, then bundled with the package."""
+    path = Path(config_path)
+    if path.exists() or path.is_absolute():
+        return path
+
+    # Running from a repo checkout but from another working directory.
+    repo_copy = Path(__file__).resolve().parents[2] / path
+    if repo_copy.exists():
+        return repo_copy
+
+    # Installed with pip: the repo's config/ folder ships as app/_config.
+    if path.parent == Path("config"):
+        try:
+            from importlib.resources import files
+
+            bundled = files("app._config") / path.name
+            if bundled.is_file():
+                return Path(str(bundled))
+        except ModuleNotFoundError:
+            pass
+
+    return path
+
+
 def load_scoring_config(config_path: str = "config/scoring_v1.yaml") -> ScoringConfig:
     """Load scoring configuration from the given YAML path."""
-    return _parse_simple_yaml(Path(config_path))
+    return _parse_simple_yaml(_resolve_config_path(config_path))
 
 
 def compute_health_score(
