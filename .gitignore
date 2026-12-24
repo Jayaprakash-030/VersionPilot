@@ -1,6 +1,5 @@
 .env
 .vscode/
-AGENTS.md
 Plan.md
 abc.txt
 artifacts/
@@ -15,7 +14,6 @@ eval/agent_run_repos.txt
 vpilot/
 .claude/
 .pytest_cache/
-Claude.md
 v3plan.md
 FIXES.md
 
