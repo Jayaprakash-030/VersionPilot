@@ -151,6 +151,15 @@ versionpilot https://github.com/psf/requests --mode agent --repo-path /path/to/r
 --debug                         # full tracebacks on agent-mode failure
 ```
 
+### How release notes are read
+
+VersionPilot reads the notes for every release an upgrade crosses, not just the newest one. For a dependency pinned at `pydantic==1.10.13`, it collects the notes for every release from 1.10.14 up to the latest (or up to the target version you ask for in MCP mode), so a jump like 1.10 to 2.0 includes the releases in between.
+
+- **Sources, in order:** GitHub releases (up to 10 pages of 100), then changelog files such as `CHANGELOG`, `HISTORY` or `NEWS` (linked from PyPI or found in the repo), then a changelog link on another site, then version sections in the PyPI description. Each source only fills versions that are still missing.
+- **Version rules:** a range such as `>=1.10,<2` starts from its lowest allowed version. Package names are normalized the PyPI way, so `Typing_Extensions` and `typing-extensions` are the same package.
+- **Coverage:** each result lists the releases in the range, which ones had no notes (`versions_without_notes`) and which were left out to keep the notes short (`versions_truncated`).
+- **Breaking changes:** lines starting with `Breaking:` or `BREAKING CHANGE`, `feat!:`-style commits, and bullets under "Breaking changes" or "Deprecations" headings are all picked up. Deprecations become migration steps.
+
 ---
 
 ## MCP server (Claude Code and Cursor)
@@ -249,7 +258,7 @@ app/
 ├── analysis/           Phase 2 differentiator tools
 │   ├── deprecated_api_scanner.py  AST scanner for deprecated symbols
 │   ├── changelog_analyzer.py      regex parser for breaking changes
-│   ├── release_notes_fetcher.py   fetch GitHub releases or PyPI descriptions
+│   ├── release_notes_fetcher.py   release notes for every version in an upgrade range
 │   └── migration_planner.py       ordered migration steps from findings
 ├── agents/             LangGraph multi-agent system
 │   ├── graph.py             StateGraph + conditional edges + run_graph()
@@ -391,10 +400,11 @@ All LLM steps have deterministic fallbacks, so agent mode still finishes when no
 ## Known Limitations
 
 - `dependency_parser` discovers nested `requirements.txt` and `pyproject.toml` files, but does not yet parse `setup.py`, `setup.cfg`, `Pipfile`, lockfiles, or non-Python manifests.
-- Release notes are fetched for the **latest PyPI version**, not the version pinned in requirements. Deprecation findings may include symbols not relevant until the user actually upgrades.
+- An unpinned dependency (or a rule with no lower bound, such as `<3`) has no starting version, so only the latest release's notes are read.
+- Very long ranges are trimmed to about 30,000 characters of notes; the trimmed releases are listed in `versions_truncated`.
 - Auto-clone uses `--depth=1` (sufficient for AST scanning, no full git history).
 - Deprecated API scanning does not resolve symbols introduced only through wildcard imports such as `from package import *`.
-- Release notes only reach back over a package's newest 30 GitHub releases, so changes in older majors can be missed (for example, pydantic 1.10 to 2.0).
+- GitHub releases are read up to 10 pages (1,000 releases); older ones come from changelog files or PyPI when those have them.
 - A local folder runs in basic mode only; agent mode needs a GitHub URL.
 - npm / non-Python ecosystems not yet supported.
 
