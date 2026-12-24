@@ -195,6 +195,25 @@ Stable assertions:
 - data completeness remains in `[0, 1]`
 - critical missing evidence is reported as `Unknown`
 
+## Prompt Evaluations (planned)
+
+Not built yet. Every prompt and judging instruction lives in `app/prompts.py`
+under one `PROMPTS_VERSION`, and every judge answers breakages in the shape
+defined in `app/breakage_schema.py` (file, line, old API, reason, the
+release-note line relied on, replacement, confidence).
+
+Prompt evaluations will use both:
+
+- run the controlled migration and deprecated-API fixtures through each judge
+  (the client's model through MCP sampling, VersionPilot's own LLM, other
+  providers) and score the findings against the expected file and line
+- check each answer with `validate_breakages` and count schema-valid
+  findings, findings dropped for citing no release-note line, and findings
+  that point outside the usage sites
+- record `PROMPTS_VERSION` (results already carry it as `prompts_version`)
+  and `prompts_fingerprint()` with every run, so results from different
+  prompt wordings are never mixed and a wording change shows up in the report
+
 ## Excluded Work
 
 The following are intentionally excluded from the current portfolio baseline:

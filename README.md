@@ -183,6 +183,8 @@ The MCP server needs no AI key of its own. VersionPilot gathers the evidence wit
 - **Evidence pack:** `check_upgrade` returns the breaking changes and deprecations from the release notes for the version range, the API names they mention, an excerpt of the notes, and every line that imports or uses the package with the code around it. Lines that use an API the notes name are flagged. It also returns plain scores (version gap, counts and an upgrade risk) and short instructions telling the agent how to judge.
 - **Client's model, when available:** if the editor supports MCP sampling, VersionPilot asks the editor's own model to judge the lines and returns its answer in `breakages` (`judged_by: "client_model"`). If sampling isn't supported or fails, the tool returns the evidence pack and your agent judges from it.
 
+- **One answer shape:** every judge answers in the same shape: `file`, `line`, `old_api`, `reason`, `release_note_line` (the release-note line it relied on, copied from the evidence), `replacement` and `confidence`. `check_upgrade` returns it as `answer_schema`. VersionPilot drops any finding from the editor's model or its own LLM that points at a line it wasn't shown or doesn't cite a real release-note line, and lists what it dropped.
+
 `VERSIONPILOT_MCP_JUDGE` picks who judges:
 
 | Value | Who judges |
@@ -276,9 +278,11 @@ app/
 ├── mcp_server/         read-only MCP server (versionpilot-mcp)
 │   ├── server.py            stdio server, tool and prompt registration
 │   ├── tools.py             the five MCP tools (no AI key needed)
-│   ├── judging.py           evidence pack, who judges, sampling prompts and reply checks
+│   ├── judging.py           evidence pack, who judges, sampling requests and reply checks
 │   ├── sampling.py          asks the editor's own model through MCP sampling
 │   └── project.py           safe project-path and file resolution, usage sites
+├── prompts.py          every LLM prompt and judging instruction, with PROMPTS_VERSION
+├── breakage_schema.py  the shared breakage answer shape and its checks
 ├── local_scan.py       local-folder analysis (versionpilot with a folder target)
 └── main.py             CLI entry point (versionpilot)
 
