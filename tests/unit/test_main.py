@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
-from app.main import parse_args, resolve_output_path
+from versionpilot.main import parse_args, resolve_output_path
 
 
 class TestMainOutputPath(unittest.TestCase):
@@ -81,10 +81,10 @@ class TestMainAgentMode(unittest.TestCase):
             argv += extra_argv
 
         with patch.object(sys, "argv", argv), \
-             patch("app.main.load_scoring_config", return_value=_mock_config()), \
-             patch("app.main.build_run_id", return_value="run123"), \
-             patch("app.main.run_graph", return_value=run_graph_return):
-            from app.main import main
+             patch("versionpilot.main.load_scoring_config", return_value=_mock_config()), \
+             patch("versionpilot.main.build_run_id", return_value="run123"), \
+             patch("versionpilot.main.run_graph", return_value=run_graph_return):
+            from versionpilot.main import main
             main()
 
     def test_agent_mode_writes_final_report_to_file(self):
@@ -103,10 +103,10 @@ class TestMainAgentMode(unittest.TestCase):
             argv = ["prog", "https://github.com/org/repo", "--mode", "agent",
                     "--repo-path", "/tmp/myrepo", "--output", str(Path(tmpdir) / "out.json")]
             with patch.object(sys, "argv", argv), \
-                 patch("app.main.load_scoring_config", return_value=_mock_config()), \
-                 patch("app.main.build_run_id", return_value="run123"), \
-                 patch("app.main.run_graph", return_value=fake_state) as mock_rg:
-                from app.main import main
+                 patch("versionpilot.main.load_scoring_config", return_value=_mock_config()), \
+                 patch("versionpilot.main.build_run_id", return_value="run123"), \
+                 patch("versionpilot.main.run_graph", return_value=fake_state) as mock_rg:
+                from versionpilot.main import main
                 main()
         mock_rg.assert_called_once()
         call_kwargs = mock_rg.call_args[1]
@@ -124,11 +124,11 @@ class TestMainAgentModeFallback(unittest.TestCase):
             argv = ["prog", "https://github.com/org/repo", "--mode", "agent",
                     "--output", str(Path(tmpdir) / "out.json")]
             with patch.object(sys, "argv", argv), \
-                 patch("app.main.load_scoring_config", return_value=_mock_config()), \
-                 patch("app.main.build_run_id", return_value="run123"), \
-                 patch("app.main.run_graph", side_effect=RuntimeError("graph failed")), \
-                 patch("app.main.run_pipeline", return_value=mock_report) as mock_pipe:
-                from app.main import main
+                 patch("versionpilot.main.load_scoring_config", return_value=_mock_config()), \
+                 patch("versionpilot.main.build_run_id", return_value="run123"), \
+                 patch("versionpilot.main.run_graph", side_effect=RuntimeError("graph failed")), \
+                 patch("versionpilot.main.run_pipeline", return_value=mock_report) as mock_pipe:
+                from versionpilot.main import main
                 main()
 
         mock_pipe.assert_called_once_with(
@@ -142,10 +142,10 @@ class TestMainAgentModeFallback(unittest.TestCase):
             argv = ["prog", "https://github.com/org/repo", "--mode", "agent",
                     "--output", str(Path(tmpdir) / "out.json")]
             with patch.object(sys, "argv", argv), \
-                 patch("app.main.load_scoring_config", return_value=_mock_config()), \
-                 patch("app.main.build_run_id", return_value="det123"), \
-                 patch("app.main.run_graph", return_value=fake_state) as mock_rg:
-                from app.main import main
+                 patch("versionpilot.main.load_scoring_config", return_value=_mock_config()), \
+                 patch("versionpilot.main.build_run_id", return_value="det123"), \
+                 patch("versionpilot.main.run_graph", return_value=fake_state) as mock_rg:
+                from versionpilot.main import main
                 main()
         call_kwargs = mock_rg.call_args[1]
         self.assertEqual(call_kwargs.get("run_id"), "det123")
@@ -156,12 +156,12 @@ class TestMainAgentModeFallback(unittest.TestCase):
             argv = ["prog", "https://github.com/org/repo", "--mode", "agent",
                     "--debug", "--output", str(Path(tmpdir) / "out.json")]
             with patch.object(sys, "argv", argv), \
-                 patch("app.main.load_scoring_config", return_value=_mock_config()), \
-                 patch("app.main.build_run_id", return_value="run123"), \
-                 patch("app.main.run_graph", side_effect=RuntimeError("fail")), \
-                 patch("app.main.run_pipeline", return_value=mock_report), \
-                 patch("app.main.traceback.print_exc") as mock_tb:
-                from app.main import main
+                 patch("versionpilot.main.load_scoring_config", return_value=_mock_config()), \
+                 patch("versionpilot.main.build_run_id", return_value="run123"), \
+                 patch("versionpilot.main.run_graph", side_effect=RuntimeError("fail")), \
+                 patch("versionpilot.main.run_pipeline", return_value=mock_report), \
+                 patch("versionpilot.main.traceback.print_exc") as mock_tb:
+                from versionpilot.main import main
                 main()
         mock_tb.assert_called_once()
 
@@ -171,12 +171,12 @@ class TestMainAgentModeFallback(unittest.TestCase):
             argv = ["prog", "https://github.com/org/repo", "--mode", "agent",
                     "--output", str(Path(tmpdir) / "out.json")]
             with patch.object(sys, "argv", argv), \
-                 patch("app.main.load_scoring_config", return_value=_mock_config()), \
-                 patch("app.main.build_run_id", return_value="run123"), \
-                 patch("app.main.run_graph", side_effect=RuntimeError("fail")), \
-                 patch("app.main.run_pipeline", return_value=mock_report), \
-                 patch("app.main.traceback.print_exc") as mock_tb:
-                from app.main import main
+                 patch("versionpilot.main.load_scoring_config", return_value=_mock_config()), \
+                 patch("versionpilot.main.build_run_id", return_value="run123"), \
+                 patch("versionpilot.main.run_graph", side_effect=RuntimeError("fail")), \
+                 patch("versionpilot.main.run_pipeline", return_value=mock_report), \
+                 patch("versionpilot.main.traceback.print_exc") as mock_tb:
+                from versionpilot.main import main
                 main()
         mock_tb.assert_not_called()
 
@@ -188,11 +188,11 @@ class TestMainAgentModeFallback(unittest.TestCase):
             mock_report = _mock_pipeline_report(health_score=55.0, risk_level="high")
 
             with patch.object(sys, "argv", argv), \
-                 patch("app.main.load_scoring_config", return_value=_mock_config()), \
-                 patch("app.main.build_run_id", return_value="run123"), \
-                 patch("app.main.run_graph", side_effect=RuntimeError("graph failed")), \
-                 patch("app.main.run_pipeline", return_value=mock_report):
-                from app.main import main
+                 patch("versionpilot.main.load_scoring_config", return_value=_mock_config()), \
+                 patch("versionpilot.main.build_run_id", return_value="run123"), \
+                 patch("versionpilot.main.run_graph", side_effect=RuntimeError("graph failed")), \
+                 patch("versionpilot.main.run_pipeline", return_value=mock_report):
+                from versionpilot.main import main
                 main()
 
             written = json.loads(out.read_text())
@@ -208,11 +208,11 @@ class TestMainAgentModeFallback(unittest.TestCase):
             os.chdir(tmpdir)
             try:
                 with patch.object(sys, "argv", argv), \
-                     patch("app.main.load_scoring_config", return_value=_mock_config()), \
-                     patch("app.main.build_run_id", return_value="run123"), \
-                     patch("app.main.run_graph", side_effect=RuntimeError("graph failed")), \
-                     patch("app.main.run_pipeline", return_value=mock_report):
-                    from app.main import main
+                     patch("versionpilot.main.load_scoring_config", return_value=_mock_config()), \
+                     patch("versionpilot.main.build_run_id", return_value="run123"), \
+                     patch("versionpilot.main.run_graph", side_effect=RuntimeError("graph failed")), \
+                     patch("versionpilot.main.run_pipeline", return_value=mock_report):
+                    from versionpilot.main import main
                     main()
             finally:
                 os.chdir(old_cwd)
@@ -255,11 +255,11 @@ class TestMainReportCache(unittest.TestCase):
         fake_state = {"final_report": {"health_score": 81.0, "risk_level": "Low",
                                        "data_quality": {"failed_steps": []}}}
         with patch.object(sys, "argv", argv), \
-             patch("app.main.build_run_id", return_value="run123"), \
-             patch("app.main.run_pipeline", return_value=report) as mock_pipe, \
-             patch("app.main.run_graph", return_value=fake_state) as mock_graph, \
-             patch("app.main.LLMClient.is_available", return_value=False):
-            from app.main import main
+             patch("versionpilot.main.build_run_id", return_value="run123"), \
+             patch("versionpilot.main.run_pipeline", return_value=report) as mock_pipe, \
+             patch("versionpilot.main.run_graph", return_value=fake_state) as mock_graph, \
+             patch("versionpilot.main.LLMClient.is_available", return_value=False):
+            from versionpilot.main import main
             main()
         return mock_pipe, mock_graph
 
@@ -326,11 +326,11 @@ class TestMainReportMode(unittest.TestCase):
             out = Path(tmpdir) / "out.json"
             argv = ["prog", "https://github.com/org/repo", "--mode", "agent", "--output", str(out)]
             with patch.object(sys, "argv", argv), \
-                 patch("app.main.load_scoring_config", return_value=_mock_config()), \
-                 patch("app.main.build_run_id", return_value="run123"), \
-                 patch("app.main.run_graph", side_effect=RuntimeError("graph failed")), \
-                 patch("app.main.run_pipeline", return_value=_mock_pipeline_report()):
-                from app.main import main
+                 patch("versionpilot.main.load_scoring_config", return_value=_mock_config()), \
+                 patch("versionpilot.main.build_run_id", return_value="run123"), \
+                 patch("versionpilot.main.run_graph", side_effect=RuntimeError("graph failed")), \
+                 patch("versionpilot.main.run_pipeline", return_value=_mock_pipeline_report()):
+                from versionpilot.main import main
                 main()
             written = json.loads(out.read_text())
         self.assertEqual(written["mode"], "basic")
@@ -342,10 +342,10 @@ class TestMainReportMode(unittest.TestCase):
             out = Path(tmpdir) / "out.json"
             argv = ["prog", "https://github.com/org/repo", "--mode", "agent", "--output", str(out)]
             with patch.object(sys, "argv", argv), \
-                 patch("app.main.load_scoring_config", return_value=_mock_config()), \
-                 patch("app.main.build_run_id", return_value="run123"), \
-                 patch("app.main.run_graph", return_value={"final_report": {"health_score": 1.0}}):
-                from app.main import main
+                 patch("versionpilot.main.load_scoring_config", return_value=_mock_config()), \
+                 patch("versionpilot.main.build_run_id", return_value="run123"), \
+                 patch("versionpilot.main.run_graph", return_value={"final_report": {"health_score": 1.0}}):
+                from versionpilot.main import main
                 main()
             written = json.loads(out.read_text())
         self.assertEqual(written["mode"], "agent")

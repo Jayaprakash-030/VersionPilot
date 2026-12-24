@@ -15,8 +15,8 @@ pytest.importorskip("mcp")
 from mcp import Client  # noqa: E402
 from mcp.types import CreateMessageResult, TextContent  # noqa: E402
 
-from app.mcp_server import sampling, server, tools  # noqa: E402
-from app.prompts import PROMPTS_VERSION  # noqa: E402
+from versionpilot.mcp_server import sampling, server, tools  # noqa: E402
+from versionpilot.prompts import PROMPTS_VERSION  # noqa: E402
 from test_mcp_tools import offline, sample_project  # noqa: E402,F401
 
 

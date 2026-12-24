@@ -7,8 +7,8 @@ from unittest.mock import MagicMock, call, patch
 
 import pytest
 
-from app.agents.state import create_initial_state
-from app.tools.tool_registry import ToolRegistry
+from versionpilot.agents.state import create_initial_state
+from versionpilot.tools.tool_registry import ToolRegistry
 
 
 
@@ -20,24 +20,24 @@ class TestCloneRepo:
     def _registry(self):
         return ToolRegistry()
 
-    @patch("app.tools.tool_registry.tempfile.mkdtemp", return_value="/tmp/versionpilot-abc")
-    @patch("app.tools.tool_registry.subprocess.run")
+    @patch("versionpilot.tools.tool_registry.tempfile.mkdtemp", return_value="/tmp/versionpilot-abc")
+    @patch("versionpilot.tools.tool_registry.subprocess.run")
     def test_success_returns_ok_and_repo_path(self, mock_run, mock_mkdtemp):
         mock_run.return_value = CompletedProcess(args=[], returncode=0, stdout="", stderr="")
         result = self._registry().clone_repo("https://github.com/org/repo")
         assert result["status"] == "ok"
         assert result["repo_path"] == "/tmp/versionpilot-abc"
 
-    @patch("app.tools.tool_registry.tempfile.mkdtemp", return_value="/tmp/versionpilot-abc")
-    @patch("app.tools.tool_registry.subprocess.run")
+    @patch("versionpilot.tools.tool_registry.tempfile.mkdtemp", return_value="/tmp/versionpilot-abc")
+    @patch("versionpilot.tools.tool_registry.subprocess.run")
     def test_uses_shallow_clone_flag(self, mock_run, mock_mkdtemp):
         mock_run.return_value = CompletedProcess(args=[], returncode=0, stdout="", stderr="")
         self._registry().clone_repo("https://github.com/org/repo")
         cmd = mock_run.call_args[0][0]
         assert "--depth=1" in cmd
 
-    @patch("app.tools.tool_registry.tempfile.mkdtemp", return_value="/tmp/versionpilot-abc")
-    @patch("app.tools.tool_registry.subprocess.run")
+    @patch("versionpilot.tools.tool_registry.tempfile.mkdtemp", return_value="/tmp/versionpilot-abc")
+    @patch("versionpilot.tools.tool_registry.subprocess.run")
     def test_git_error_returns_error_status(self, mock_run, mock_mkdtemp):
         mock_run.return_value = CompletedProcess(
             args=[], returncode=128, stdout="", stderr="fatal: repository not found"
@@ -46,8 +46,8 @@ class TestCloneRepo:
         assert result["status"] == "error"
         assert "repository not found" in result["error"]
 
-    @patch("app.tools.tool_registry.tempfile.mkdtemp", return_value="/tmp/versionpilot-abc")
-    @patch("app.tools.tool_registry.subprocess.run", side_effect=TimeoutError("timed out"))
+    @patch("versionpilot.tools.tool_registry.tempfile.mkdtemp", return_value="/tmp/versionpilot-abc")
+    @patch("versionpilot.tools.tool_registry.subprocess.run", side_effect=TimeoutError("timed out"))
     def test_exception_returns_error_status(self, mock_run, mock_mkdtemp):
         result = self._registry().clone_repo("https://github.com/org/repo")
         assert result["status"] == "error"
@@ -79,10 +79,10 @@ def _noop_registry():
 
 class TestEvidenceNodeAutoClone:
     def _run(self, state, registry):
-        from app.agents.evidence_node import evidence_node
-        with patch("app.agents.evidence_node.ToolRegistry", return_value=registry), \
-             patch("app.agents.evidence_node.RulesExtractor") as MockExtractor, \
-             patch("app.agents.evidence_node.shutil.rmtree") as mock_rmtree:
+        from versionpilot.agents.evidence_node import evidence_node
+        with patch("versionpilot.agents.evidence_node.ToolRegistry", return_value=registry), \
+             patch("versionpilot.agents.evidence_node.RulesExtractor") as MockExtractor, \
+             patch("versionpilot.agents.evidence_node.shutil.rmtree") as mock_rmtree:
             MockExtractor.return_value.build_rules_dict.return_value = {}
             result = evidence_node(state)
         return result, registry, mock_rmtree
@@ -139,8 +139,8 @@ class TestCloneRepoCleanup:
         target = tmp_path / "versionpilot-clone"
         target.mkdir()
         failed = CompletedProcess(args=[], returncode=128, stdout="", stderr="fatal: not found")
-        with patch("app.tools.tool_registry.tempfile.mkdtemp", return_value=str(target)), \
-             patch("app.tools.tool_registry.subprocess.run", return_value=failed):
+        with patch("versionpilot.tools.tool_registry.tempfile.mkdtemp", return_value=str(target)), \
+             patch("versionpilot.tools.tool_registry.subprocess.run", return_value=failed):
             result = ToolRegistry().clone_repo("https://github.com/org/missing")
         assert result["status"] == "error"
         assert not target.exists()
@@ -148,8 +148,8 @@ class TestCloneRepoCleanup:
     def test_clone_exception_removes_temp_folder(self, tmp_path):
         target = tmp_path / "versionpilot-clone"
         target.mkdir()
-        with patch("app.tools.tool_registry.tempfile.mkdtemp", return_value=str(target)), \
-             patch("app.tools.tool_registry.subprocess.run", side_effect=TimeoutError("timed out")):
+        with patch("versionpilot.tools.tool_registry.tempfile.mkdtemp", return_value=str(target)), \
+             patch("versionpilot.tools.tool_registry.subprocess.run", side_effect=TimeoutError("timed out")):
             result = ToolRegistry().clone_repo("https://github.com/org/repo")
         assert result["status"] == "error"
         assert not target.exists()
@@ -158,29 +158,29 @@ class TestCloneRepoCleanup:
         target = tmp_path / "versionpilot-clone"
         target.mkdir()
         ok = CompletedProcess(args=[], returncode=0, stdout="", stderr="")
-        with patch("app.tools.tool_registry.tempfile.mkdtemp", return_value=str(target)), \
-             patch("app.tools.tool_registry.subprocess.run", return_value=ok):
+        with patch("versionpilot.tools.tool_registry.tempfile.mkdtemp", return_value=str(target)), \
+             patch("versionpilot.tools.tool_registry.subprocess.run", return_value=ok):
             result = ToolRegistry().clone_repo("https://github.com/org/repo")
         assert result["repo_path"] == str(target)
         assert target.exists()
 
 
 class TestCloneRepoOnlyClonesGitHubLinks:
-    @patch("app.tools.tool_registry.subprocess.run")
+    @patch("versionpilot.tools.tool_registry.subprocess.run")
     def test_gitlab_link_is_refused_without_running_git(self, mock_run):
         result = ToolRegistry().clone_repo("https://gitlab.com/gitlab-org/gitlab-runner")
         assert result["status"] == "error"
         assert result["transient"] is False
         mock_run.assert_not_called()
 
-    @patch("app.tools.tool_registry.subprocess.run")
+    @patch("versionpilot.tools.tool_registry.subprocess.run")
     def test_option_like_target_is_refused(self, mock_run):
         result = ToolRegistry().clone_repo("--upload-pack=touch /tmp/pwned")
         assert result["status"] == "error"
         mock_run.assert_not_called()
 
-    @patch("app.tools.tool_registry.tempfile.mkdtemp", return_value="/tmp/versionpilot-abc")
-    @patch("app.tools.tool_registry.subprocess.run")
+    @patch("versionpilot.tools.tool_registry.tempfile.mkdtemp", return_value="/tmp/versionpilot-abc")
+    @patch("versionpilot.tools.tool_registry.subprocess.run")
     def test_url_goes_after_double_dash_in_canonical_form(self, mock_run, _mkdtemp):
         mock_run.return_value = CompletedProcess(args=[], returncode=0, stdout="", stderr="")
         ToolRegistry().clone_repo("https://github.com/org/repo/tree/main")
@@ -188,15 +188,15 @@ class TestCloneRepoOnlyClonesGitHubLinks:
         assert cmd[cmd.index("--") + 1] == "https://github.com/org/repo"
         assert cmd.index("--depth=1") < cmd.index("--")
 
-    @patch("app.tools.tool_registry.tempfile.mkdtemp", return_value="/tmp/versionpilot-abc")
-    @patch("app.tools.tool_registry.subprocess.run")
+    @patch("versionpilot.tools.tool_registry.tempfile.mkdtemp", return_value="/tmp/versionpilot-abc")
+    @patch("versionpilot.tools.tool_registry.subprocess.run")
     def test_git_never_prompts_for_a_password(self, mock_run, _mkdtemp):
         mock_run.return_value = CompletedProcess(args=[], returncode=0, stdout="", stderr="")
         ToolRegistry().clone_repo("https://github.com/org/private")
         assert mock_run.call_args.kwargs["env"]["GIT_TERMINAL_PROMPT"] == "0"
 
-    @patch("app.tools.tool_registry.tempfile.mkdtemp", return_value="/tmp/versionpilot-abc")
-    @patch("app.tools.tool_registry.subprocess.run")
+    @patch("versionpilot.tools.tool_registry.tempfile.mkdtemp", return_value="/tmp/versionpilot-abc")
+    @patch("versionpilot.tools.tool_registry.subprocess.run")
     def test_network_error_is_transient_but_missing_repo_is_not(self, mock_run, _mkdtemp):
         mock_run.return_value = CompletedProcess(
             args=[], returncode=128, stdout="",
@@ -211,7 +211,7 @@ class TestCloneRepoOnlyClonesGitHubLinks:
 
 class TestEvidenceNodePermanentFailure:
     def test_invalid_url_is_not_cloned_or_fetched(self):
-        from app.agents.evidence_node import evidence_node
+        from versionpilot.agents.evidence_node import evidence_node
 
         registry = _noop_registry()
         registry.run_v1_pipeline.return_value = {
@@ -221,8 +221,8 @@ class TestEvidenceNodePermanentFailure:
             "permanent_failure": True,
         }
         state = _base_state(repo_url="https://gitlab.com/gitlab-org/gitlab-runner", repo_path="")
-        with patch("app.agents.evidence_node.ToolRegistry", return_value=registry), \
-             patch("app.agents.evidence_node.RulesExtractor"):
+        with patch("versionpilot.agents.evidence_node.ToolRegistry", return_value=registry), \
+             patch("versionpilot.agents.evidence_node.RulesExtractor"):
             result = evidence_node(state)
 
         registry.clone_repo.assert_not_called()
@@ -232,14 +232,14 @@ class TestEvidenceNodePermanentFailure:
         assert result["permanent_failure"] is True
 
     def test_transient_clone_failure_is_listed_for_retry(self):
-        from app.agents.evidence_node import evidence_node
+        from versionpilot.agents.evidence_node import evidence_node
 
         registry = _noop_registry()
         registry.clone_repo.return_value = {
             "status": "error", "error": "Could not resolve host", "transient": True,
         }
-        with patch("app.agents.evidence_node.ToolRegistry", return_value=registry), \
-             patch("app.agents.evidence_node.RulesExtractor") as MockExtractor:
+        with patch("versionpilot.agents.evidence_node.ToolRegistry", return_value=registry), \
+             patch("versionpilot.agents.evidence_node.RulesExtractor") as MockExtractor:
             MockExtractor.return_value.build_rules_dict.return_value = {}
             result = evidence_node(_base_state(repo_path=""))
         assert "clone_repo" in result["transient_failed_steps"]

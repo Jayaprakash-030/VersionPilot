@@ -5,9 +5,9 @@ import json
 
 import pytest
 
-from app import prompts
-from app.mcp_server import judging, project, tools
-from app.tools import rules_extractor
+from versionpilot import prompts
+from versionpilot.mcp_server import judging, project, tools
+from versionpilot.tools import rules_extractor
 from test_mcp_tools import NOTES, offline, sample_project  # noqa: F401
 
 INJECTION = (

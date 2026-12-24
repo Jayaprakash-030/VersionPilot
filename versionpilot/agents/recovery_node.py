@@ -11,7 +11,7 @@ point: recovery_node.
 
 from __future__ import annotations
 
-from app.agents.state import VersionPilotState
+from versionpilot.agents.state import VersionPilotState
 
 
 def recovery_node(state: VersionPilotState) -> dict:

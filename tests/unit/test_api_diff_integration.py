@@ -12,12 +12,12 @@ from unittest.mock import patch
 
 import pytest
 
-from app import local_scan
-from app.agents.evidence_node import evidence_node
-from app.agents.report_node import _template_report
-from app.agents.state import create_initial_state
-from app.analysis.deprecated_api_scanner import DeprecatedAPIScanner
-from app.mcp_server import tools
+from versionpilot import local_scan
+from versionpilot.agents.evidence_node import evidence_node
+from versionpilot.agents.report_node import _template_report
+from versionpilot.agents.state import create_initial_state
+from versionpilot.analysis.deprecated_api_scanner import DeprecatedAPIScanner
+from versionpilot.mcp_server import tools
 
 API_RULES = {
     "oldlib": {
@@ -145,8 +145,8 @@ _PIPELINE_OK = {
 
 def _run_evidence(llm_rules, api_result, notes_text="Removed oldlib.helpers.parse_date."):
     state = create_initial_state("https://github.com/example/repo", "/tmp/checkout", "config/scoring_v1.yaml")
-    with patch("app.agents.evidence_node.ToolRegistry") as MockRegistry, \
-         patch("app.agents.evidence_node.RulesExtractor") as MockExtractor:
+    with patch("versionpilot.agents.evidence_node.ToolRegistry") as MockRegistry, \
+         patch("versionpilot.agents.evidence_node.RulesExtractor") as MockExtractor:
         registry = MockRegistry.return_value
         registry.run_v1_pipeline.return_value = _PIPELINE_OK
         registry.list_dependencies.return_value = {"status": "ok", "dependencies": [{"name": "oldlib", "version": "==1.4.0"}]}
@@ -259,7 +259,7 @@ def test_local_compare_outdated_apis_finds_lines(tmp_path, monkeypatch):
 
 def test_cli_api_diff_flag_passes_through_and_prints(tmp_path, capsys):
     pytest.importorskip("langgraph")
-    from app.main import main
+    from versionpilot.main import main
 
     payload = {
         "source": "local", "run_id": "r1", "project_path": str(tmp_path), "health_score": 80.0,
@@ -274,7 +274,7 @@ def test_cli_api_diff_flag_passes_through_and_prints(tmp_path, capsys):
     }
     out = tmp_path / "out.json"
     with patch.object(sys, "argv", ["prog", str(tmp_path), "--api-diff", "--output", str(out)]), \
-         patch("app.main.analyze_local_project", return_value=payload) as scan:
+         patch("versionpilot.main.analyze_local_project", return_value=payload) as scan:
         main()
     assert scan.call_args.kwargs["compare_apis"] is True
     printed = capsys.readouterr().out
@@ -285,13 +285,13 @@ def test_cli_api_diff_flag_passes_through_and_prints(tmp_path, capsys):
 
 def test_cli_without_flag_does_not_compare(tmp_path):
     pytest.importorskip("langgraph")
-    from app.main import main
+    from versionpilot.main import main
 
     payload = {"source": "local", "run_id": "r1", "project_path": str(tmp_path), "health_score": 80.0,
                "risk_level": "Low", "dependency_files": [], "dependencies": [],
                "dependency_metrics": {"total_dependencies": 0, "outdated_dependencies": 0}}
     with patch.object(sys, "argv", ["prog", str(tmp_path), "--output", str(tmp_path / "o.json")]), \
-         patch("app.main.analyze_local_project", return_value=payload) as scan:
+         patch("versionpilot.main.analyze_local_project", return_value=payload) as scan:
         main()
     assert scan.call_args.kwargs["compare_apis"] is False
 
@@ -432,7 +432,7 @@ def test_check_upgrade_passes_possible_matches_to_the_judge(tmp_path, mcp_offlin
     assert evidence["api_changes"] == ["oldlib.Table.iteritems no longer exists in the new version"]
     assert "possible_breakages" in result["instructions"]
 
-    from app.mcp_server import judging
+    from versionpilot.mcp_server import judging
     assert "oldlib.Table.iteritems no longer exists in the new version" in judging.evidence_note_lines(evidence)
     system, question = judging.check_upgrade_sampling_request(result)
     assert "possible match by method name only" in question
@@ -466,7 +466,7 @@ def test_report_lists_possible_findings_separately():
 
 
 def test_migration_plan_skips_possible_findings():
-    from app.analysis.migration_planner import MigrationPlanner
+    from versionpilot.analysis.migration_planner import MigrationPlanner
 
     plan = MigrationPlanner().generate_plan(
         [

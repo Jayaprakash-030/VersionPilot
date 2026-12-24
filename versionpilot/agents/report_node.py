@@ -8,7 +8,7 @@ each LLM field only if it is well formed and backed by the evidence in the
 state, and fills any other field from the non-LLM template. The numbers (score,
 risk label, vulnerabilities, data quality) always come from the state, and
 release-note text is passed to the LLM marked as untrusted data. It writes final_report, which records the prompts_version (see
-app/prompts.py) its LLM steps used.
+versionpilot/prompts.py) its LLM steps used.
 Main entry point: report_node; _template_report builds the non-LLM version.
 """
 
@@ -17,13 +17,13 @@ from __future__ import annotations
 import json
 import re
 
-from app import prompts
-from app.agents.state import VersionPilotState
-from app.agents.llm_client import LLMClient, merge_llm_usage
-from app.prompts import untrusted_block
-from app.core.pipeline import KEY_DATA_STEPS
+from versionpilot import prompts
+from versionpilot.agents.state import VersionPilotState
+from versionpilot.agents.llm_client import LLMClient, merge_llm_usage
+from versionpilot.prompts import untrusted_block
+from versionpilot.core.pipeline import KEY_DATA_STEPS
 
-# The wording lives in app/prompts.py with every other prompt.
+# The wording lives in versionpilot/prompts.py with every other prompt.
 _SYSTEM_PROMPT = prompts.REPORT_SYSTEM
 
 

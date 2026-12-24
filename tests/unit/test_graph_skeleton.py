@@ -5,7 +5,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from app.agents.graph import run_graph
+from versionpilot.agents.graph import run_graph
 
 
 _PIPELINE_RESULT = {
@@ -48,9 +48,9 @@ def _mock_registry():
 def mock_externals(monkeypatch):
     """Patch all external calls for every test in this module."""
     with (
-        patch("app.agents.evidence_node.ToolRegistry", return_value=_mock_registry()),
-        patch("app.agents.evidence_node.RulesExtractor", return_value=MagicMock(build_rules_dict=MagicMock(return_value={}))),
-        patch("app.agents.critic_node.LLMClient.is_available", return_value=False),
+        patch("versionpilot.agents.evidence_node.ToolRegistry", return_value=_mock_registry()),
+        patch("versionpilot.agents.evidence_node.RulesExtractor", return_value=MagicMock(build_rules_dict=MagicMock(return_value={}))),
+        patch("versionpilot.agents.critic_node.LLMClient.is_available", return_value=False),
     ):
         yield
 

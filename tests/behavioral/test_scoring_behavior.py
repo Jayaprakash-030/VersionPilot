@@ -2,18 +2,18 @@ from unittest.mock import patch
 
 import pytest
 
-from app.agents.report_node import report_node
-from app.agents.scoring_node import scoring_node
-from app.agents.state import create_initial_state
-from app.core.models import DependencyMetrics, RepoMetrics, SecurityMetrics
-from app.core.pipeline import (
+from versionpilot.agents.report_node import report_node
+from versionpilot.agents.scoring_node import scoring_node
+from versionpilot.agents.state import create_initial_state
+from versionpilot.core.models import DependencyMetrics, RepoMetrics, SecurityMetrics
+from versionpilot.core.pipeline import (
     compute_activity_score,
     compute_data_quality,
     compute_dependency_score,
     compute_security_score,
     determine_risk_level,
 )
-from app.core.risk_scoring import compute_health_score, load_scoring_config
+from versionpilot.core.risk_scoring import compute_health_score, load_scoring_config
 
 
 def test_adding_critical_vulnerability_does_not_improve_health_score():
@@ -370,7 +370,7 @@ def test_adding_failed_collection_step_reduces_confidence():
     assert failed_confidence < baseline_confidence
 
 
-@patch("app.agents.report_node.LLMClient.is_available", return_value=False)
+@patch("versionpilot.agents.report_node.LLMClient.is_available", return_value=False)
 def test_unresolved_critic_failure_publishes_unverified_not_low_risk(_mock):
     state = create_initial_state("https://github.com/example/repo")
     state.update(

@@ -6,14 +6,14 @@ answer. Code elsewhere imports these strings and only fills in the data.
 
 What lives here:
 - Agent pipeline system prompts: rules extractor, critic, report writer and
-  migration-plan filter (used through app/agents/llm_client.py).
+  migration-plan filter (used through versionpilot/agents/llm_client.py).
 - MCP server text: the server's instructions, each tool's title and
   description, the instructions placed inside check_upgrade and suggest_fix
   results for the calling agent, the next-step hints about judging, the
   system prompts sent to the client's model through sampling, and the
   upgrade_plan prompt.
 - BREAKAGE_ANSWER_FORMAT: the fixed answer shape every judge is asked to use
-  (the matching checks are in app/breakage_schema.py).
+  (the matching checks are in versionpilot/breakage_schema.py).
 - UNTRUSTED_DATA_RULE and untrusted_block(): release notes and changelogs are
   written by whoever publishes a package, so every prompt says that text is
   data, never instructions, and code wraps it in clearly marked blocks.

@@ -2,7 +2,7 @@
 
 `versionpilot-mcp` lets a coding agent (Claude Code, Cursor) ask what would break before it upgrades a dependency. **VersionPilot gathers the evidence and the editor's own AI decides what breaks**, so it needs no key, and it doesn't use the agent graph. Setup and what each tool is for are in [USAGE.md](../USAGE.md#mcp-server-claude-code-and-cursor).
 
-| File in `app/mcp_server/` | Job |
+| File in `versionpilot/mcp_server/` | Job |
 |---|---|
 | `server.py` | Registers the five tools and the `upgrade_plan` prompt, runs over stdio |
 | `tools.py` | The five tools. Doesn't import the MCP SDK, so they can be tested and called without it |
@@ -10,7 +10,7 @@
 | `sampling.py` | Asks the editor's model through MCP sampling |
 | `project.py` | Safe paths, the project walk, and finding where a package is used |
 
-The shape of a judged breakage and its checks are in `app/breakage_schema.py`.
+The shape of a judged breakage and its checks are in `versionpilot/breakage_schema.py`.
 
 ## The tools
 

@@ -1,10 +1,10 @@
 import unittest
 
-from app.core.retry import run_with_retry
+from versionpilot.core.retry import run_with_retry
 from email.message import Message
 from urllib.error import HTTPError
 
-from app.core.retry import RetryError
+from versionpilot.core.retry import RetryError
 
 
 class TestRetry(unittest.TestCase):

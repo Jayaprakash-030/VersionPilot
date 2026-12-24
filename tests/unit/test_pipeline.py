@@ -1,12 +1,12 @@
 import unittest
 
-from app.core.models import RepoMetrics
-from app.core.pipeline import compute_activity_score, compute_data_quality, compute_dependency_score, compute_security_score
+from versionpilot.core.models import RepoMetrics
+from versionpilot.core.pipeline import compute_activity_score, compute_data_quality, compute_dependency_score, compute_security_score
 import tempfile
 from pathlib import Path
 from unittest.mock import patch
 
-from app.core.pipeline import run_pipeline
+from versionpilot.core.pipeline import run_pipeline
 
 
 class TestPipelineActivityScore(unittest.TestCase):
@@ -40,7 +40,7 @@ class TestPipelineActivityScore(unittest.TestCase):
 class TestPipelineDependencyScore(unittest.TestCase):
     def test_dependency_score_uses_outdated_ratio(self) -> None:
         # 2 outdated out of 8 total => 25% outdated => score 75
-        from app.core.models import DependencyMetrics
+        from versionpilot.core.models import DependencyMetrics
 
         metrics = DependencyMetrics(total_dependencies=8, outdated_dependencies=2)
         self.assertEqual(compute_dependency_score(metrics), 75.0)
@@ -48,7 +48,7 @@ class TestPipelineDependencyScore(unittest.TestCase):
 
 class TestPipelineSecurityScore(unittest.TestCase):
     def test_security_score_applies_severity_penalties(self) -> None:
-        from app.core.models import SecurityMetrics
+        from versionpilot.core.models import SecurityMetrics
 
         metrics = SecurityMetrics(critical=1, high=1, medium=1, low=1)
         # 100 - (40 + 20 + 8 + 2) = 30
@@ -67,74 +67,74 @@ class TestPipelineDataQuality(unittest.TestCase):
 
 class TestDetermineRiskLevel(unittest.TestCase):
     def test_normal_score_returns_risk_tier(self):
-        from app.core.pipeline import determine_risk_level
+        from versionpilot.core.pipeline import determine_risk_level
         self.assertEqual(determine_risk_level(80.0, []), "Low")
         self.assertEqual(determine_risk_level(60.0, []), "Medium")
         self.assertEqual(determine_risk_level(40.0, []), "High")
 
     def test_github_failure_returns_unknown(self):
-        from app.core.pipeline import determine_risk_level
+        from versionpilot.core.pipeline import determine_risk_level
         self.assertEqual(determine_risk_level(100.0, ["github_data_collector"]), "Unknown")
 
     def test_dependency_parser_failure_returns_unknown(self):
-        from app.core.pipeline import determine_risk_level
+        from versionpilot.core.pipeline import determine_risk_level
         self.assertEqual(determine_risk_level(100.0, ["dependency_parser"]), "Unknown")
 
     def test_vulnerability_scanner_failure_returns_unknown(self):
-        from app.core.pipeline import determine_risk_level
+        from versionpilot.core.pipeline import determine_risk_level
         self.assertEqual(determine_risk_level(100.0, ["vulnerability_scanner"]), "Unknown")
 
     def test_v1_pipeline_failure_returns_unknown(self):
-        from app.core.pipeline import determine_risk_level
+        from versionpilot.core.pipeline import determine_risk_level
         self.assertEqual(determine_risk_level(100.0, ["v1_pipeline"]), "Unknown")
 
     def test_dependency_freshness_failure_returns_unknown(self):
-        from app.core.pipeline import determine_risk_level
+        from versionpilot.core.pipeline import determine_risk_level
         self.assertEqual(determine_risk_level(80.0, ["dependency_freshness"]), "Unknown")
 
 
 class TestRunPipelineUnknownRisk(unittest.TestCase):
     def test_github_failure_produces_unknown_risk(self):
         from unittest.mock import patch
-        from app.core.pipeline import run_pipeline
-        from app.core.github_client import GitHubClientError
+        from versionpilot.core.pipeline import run_pipeline
+        from versionpilot.core.github_client import GitHubClientError
 
-        with patch("app.core.pipeline.fetch_repo_metrics", side_effect=GitHubClientError("fail")), \
-             patch("app.core.pipeline.fetch_dependencies", return_value=[]), \
-             patch("app.core.pipeline.check_dependency_freshness", return_value=[]), \
-             patch("app.core.pipeline.fetch_security_metrics", return_value=__import__("app.core.models", fromlist=["SecurityMetrics"]).SecurityMetrics(0, 0, 0, 0)):
+        with patch("versionpilot.core.pipeline.fetch_repo_metrics", side_effect=GitHubClientError("fail")), \
+             patch("versionpilot.core.pipeline.fetch_dependencies", return_value=[]), \
+             patch("versionpilot.core.pipeline.check_dependency_freshness", return_value=[]), \
+             patch("versionpilot.core.pipeline.fetch_security_metrics", return_value=__import__("versionpilot.core.models", fromlist=["SecurityMetrics"]).SecurityMetrics(0, 0, 0, 0)):
             report = run_pipeline("https://github.com/test/repo")
 
         self.assertEqual(report.risk_level, "Unknown")
 
     def test_dependency_parser_failure_produces_unknown_risk(self):
         from unittest.mock import patch
-        from app.core.pipeline import run_pipeline
-        from app.core.dependency_parser import DependencyParserError
-        from app.core.models import RepoMetrics, SecurityMetrics
+        from versionpilot.core.pipeline import run_pipeline
+        from versionpilot.core.dependency_parser import DependencyParserError
+        from versionpilot.core.models import RepoMetrics, SecurityMetrics
 
         mock_repo = RepoMetrics(stars=100, forks=10, last_commit_days=5,
                                 last_release_days=10, open_issues=2, closed_issues=20)
-        with patch("app.core.pipeline.fetch_repo_metrics", return_value=mock_repo), \
-             patch("app.core.pipeline.fetch_dependencies", side_effect=DependencyParserError("fail")), \
-             patch("app.core.pipeline.fetch_security_metrics", return_value=SecurityMetrics(0, 0, 0, 0)):
+        with patch("versionpilot.core.pipeline.fetch_repo_metrics", return_value=mock_repo), \
+             patch("versionpilot.core.pipeline.fetch_dependencies", side_effect=DependencyParserError("fail")), \
+             patch("versionpilot.core.pipeline.fetch_security_metrics", return_value=SecurityMetrics(0, 0, 0, 0)):
             report = run_pipeline("https://github.com/test/repo")
 
         self.assertEqual(report.risk_level, "Unknown")
 
     def test_dependency_freshness_failure_produces_unknown_risk(self):
         from unittest.mock import patch
-        from app.core.pipeline import run_pipeline
-        from app.core.dependency_freshness import DependencyFreshnessError
-        from app.core.models import RepoMetrics, SecurityMetrics
+        from versionpilot.core.pipeline import run_pipeline
+        from versionpilot.core.dependency_freshness import DependencyFreshnessError
+        from versionpilot.core.models import RepoMetrics, SecurityMetrics
 
         mock_repo = RepoMetrics(stars=100, forks=10, last_commit_days=5,
                                 last_release_days=10, open_issues=2, closed_issues=20)
-        with patch("app.core.pipeline.fetch_repo_metrics", return_value=mock_repo), \
-             patch("app.core.pipeline.fetch_dependencies", return_value=[]), \
-             patch("app.core.pipeline.check_dependency_freshness",
+        with patch("versionpilot.core.pipeline.fetch_repo_metrics", return_value=mock_repo), \
+             patch("versionpilot.core.pipeline.fetch_dependencies", return_value=[]), \
+             patch("versionpilot.core.pipeline.check_dependency_freshness",
                    side_effect=DependencyFreshnessError("fail")), \
-             patch("app.core.pipeline.fetch_security_metrics",
+             patch("versionpilot.core.pipeline.fetch_security_metrics",
                    return_value=SecurityMetrics(0, 0, 0, 0)):
             report = run_pipeline("https://github.com/test/repo")
 
@@ -146,9 +146,9 @@ _CONFIG_PATH = Path(__file__).resolve().parents[2] / "config" / "scoring_v1.yaml
 
 class TestPipelineInvalidUrl(unittest.TestCase):
     def test_non_github_url_gives_failed_report_without_network_calls(self) -> None:
-        with patch("app.core.pipeline.fetch_repo_metrics") as mock_repo, \
-             patch("app.core.pipeline.fetch_dependencies") as mock_deps, \
-             patch("app.core.pipeline.fetch_security_metrics") as mock_sec:
+        with patch("versionpilot.core.pipeline.fetch_repo_metrics") as mock_repo, \
+             patch("versionpilot.core.pipeline.fetch_dependencies") as mock_deps, \
+             patch("versionpilot.core.pipeline.fetch_security_metrics") as mock_sec:
             report = run_pipeline("https://gitlab.com/org/repo", config_path=str(_CONFIG_PATH))
         mock_repo.assert_not_called()
         mock_deps.assert_not_called()
@@ -163,24 +163,24 @@ class TestPipelineInvalidUrl(unittest.TestCase):
 
 class TestPipelinePermanentFailure(unittest.TestCase):
     def _run(self, repo_error):
-        from app.core.models import SecurityMetrics
+        from versionpilot.core.models import SecurityMetrics
 
-        with patch("app.core.pipeline.fetch_repo_metrics", side_effect=repo_error), \
-             patch("app.core.pipeline.fetch_dependencies", return_value=[]), \
-             patch("app.core.pipeline.check_dependency_freshness", return_value=[]), \
-             patch("app.core.pipeline.fetch_security_metrics",
+        with patch("versionpilot.core.pipeline.fetch_repo_metrics", side_effect=repo_error), \
+             patch("versionpilot.core.pipeline.fetch_dependencies", return_value=[]), \
+             patch("versionpilot.core.pipeline.check_dependency_freshness", return_value=[]), \
+             patch("versionpilot.core.pipeline.fetch_security_metrics",
                    return_value=SecurityMetrics(0, 0, 0, 0)):
             return run_pipeline("https://github.com/test/repo", config_path=str(_CONFIG_PATH))
 
     def test_repo_not_found_is_permanent(self) -> None:
-        from app.core.github_client import GitHubRepoNotFoundError
+        from versionpilot.core.github_client import GitHubRepoNotFoundError
 
         report = self._run(GitHubRepoNotFoundError("Repository not found on GitHub: test/repo"))
         self.assertTrue(report.permanent_failure)
         self.assertIn("not found", report.failed_reasons["github_data_collector"])
 
     def test_other_github_failure_can_be_retried(self) -> None:
-        from app.core.github_client import GitHubClientError
+        from versionpilot.core.github_client import GitHubClientError
 
         report = self._run(GitHubClientError("Failed to fetch repo metadata: timed out"))
         self.assertIn("github_data_collector", report.failed_steps)
@@ -193,39 +193,39 @@ if __name__ == "__main__":
 
 class TestSeriousVulnerabilitiesCapRisk(unittest.TestCase):
     def test_high_vuln_lifts_low_to_medium(self):
-        from app.core.models import SecurityMetrics
-        from app.core.pipeline import determine_risk_level
+        from versionpilot.core.models import SecurityMetrics
+        from versionpilot.core.pipeline import determine_risk_level
 
         sec = SecurityMetrics(critical=0, high=1, medium=0, low=0)
         self.assertEqual(determine_risk_level(94.0, [], sec), "Medium")
 
     def test_critical_vuln_from_dict_lifts_low_to_medium(self):
-        from app.core.pipeline import determine_risk_level
+        from versionpilot.core.pipeline import determine_risk_level
 
         sec = {"critical": 1, "high": 0, "medium": 0, "low": 0}
         self.assertEqual(determine_risk_level(90.0, [], sec), "Medium")
 
     def test_medium_and_low_vulns_leave_low_alone(self):
-        from app.core.pipeline import determine_risk_level
+        from versionpilot.core.pipeline import determine_risk_level
 
         sec = {"critical": 0, "high": 0, "medium": 3, "low": 2}
         self.assertEqual(determine_risk_level(90.0, [], sec), "Low")
 
     def test_high_risk_stays_high(self):
-        from app.core.pipeline import determine_risk_level
+        from versionpilot.core.pipeline import determine_risk_level
 
         sec = {"critical": 2, "high": 0, "medium": 0, "low": 0}
         self.assertEqual(determine_risk_level(30.0, [], sec), "High")
 
     def test_run_pipeline_with_one_high_vuln_is_medium(self):
-        from app.core.models import RepoMetrics, SecurityMetrics
+        from versionpilot.core.models import RepoMetrics, SecurityMetrics
 
         repo = RepoMetrics(stars=500, forks=50, last_commit_days=1,
                            last_release_days=5, open_issues=0, closed_issues=50)
-        with patch("app.core.pipeline.fetch_repo_metrics", return_value=repo), \
-             patch("app.core.pipeline.fetch_dependencies", return_value=[]), \
-             patch("app.core.pipeline.check_dependency_freshness", return_value=[]), \
-             patch("app.core.pipeline.fetch_security_metrics",
+        with patch("versionpilot.core.pipeline.fetch_repo_metrics", return_value=repo), \
+             patch("versionpilot.core.pipeline.fetch_dependencies", return_value=[]), \
+             patch("versionpilot.core.pipeline.check_dependency_freshness", return_value=[]), \
+             patch("versionpilot.core.pipeline.fetch_security_metrics",
                    return_value=SecurityMetrics(critical=0, high=1, medium=0, low=0)):
             report = run_pipeline("https://github.com/test/repo", config_path=str(_CONFIG_PATH))
 
@@ -235,17 +235,17 @@ class TestSeriousVulnerabilitiesCapRisk(unittest.TestCase):
 
 class TestEveryPyPILookupFailed(unittest.TestCase):
     def _run(self, rows):
-        from app.core.models import DependencySpec, RepoMetrics, SecurityMetrics
+        from versionpilot.core.models import DependencySpec, RepoMetrics, SecurityMetrics
 
         repo = RepoMetrics(stars=500, forks=50, last_commit_days=1,
                            last_release_days=5, open_issues=0, closed_issues=50)
         deps = [DependencySpec(name="flask", version="2.0.0"),
                 DependencySpec(name="requests", version="2.31.0"),
                 DependencySpec(name="click")]
-        with patch("app.core.pipeline.fetch_repo_metrics", return_value=repo), \
-             patch("app.core.pipeline.fetch_dependencies", return_value=deps), \
-             patch("app.core.pipeline.check_dependency_freshness", return_value=rows), \
-             patch("app.core.pipeline.fetch_security_metrics",
+        with patch("versionpilot.core.pipeline.fetch_repo_metrics", return_value=repo), \
+             patch("versionpilot.core.pipeline.fetch_dependencies", return_value=deps), \
+             patch("versionpilot.core.pipeline.check_dependency_freshness", return_value=rows), \
+             patch("versionpilot.core.pipeline.fetch_security_metrics",
                    return_value=SecurityMetrics(0, 0, 0, 0)):
             return run_pipeline("https://github.com/test/repo", config_path=str(_CONFIG_PATH))
 
@@ -274,16 +274,16 @@ class TestEveryPyPILookupFailed(unittest.TestCase):
         # Every PyPI request fails, as when PyPI is unreachable.
         from urllib.error import URLError
 
-        from app.core.models import DependencySpec, RepoMetrics, SecurityMetrics
+        from versionpilot.core.models import DependencySpec, RepoMetrics, SecurityMetrics
 
         repo = RepoMetrics(stars=500, forks=50, last_commit_days=1,
                            last_release_days=5, open_issues=0, closed_issues=50)
-        with patch("app.core.pipeline.fetch_repo_metrics", return_value=repo), \
-             patch("app.core.pipeline.fetch_dependencies",
+        with patch("versionpilot.core.pipeline.fetch_repo_metrics", return_value=repo), \
+             patch("versionpilot.core.pipeline.fetch_dependencies",
                    return_value=[DependencySpec(name="flask", version="2.0.0")]), \
-             patch("app.core.dependency_freshness.urlopen", side_effect=URLError("down")), \
-             patch("app.core.retry.time.sleep"), \
-             patch("app.core.pipeline.fetch_security_metrics",
+             patch("versionpilot.core.dependency_freshness.urlopen", side_effect=URLError("down")), \
+             patch("versionpilot.core.retry.time.sleep"), \
+             patch("versionpilot.core.pipeline.fetch_security_metrics",
                    return_value=SecurityMetrics(0, 0, 0, 0)):
             report = run_pipeline("https://github.com/test/repo", config_path=str(_CONFIG_PATH))
         self.assertEqual(report.risk_level, "Unknown")
@@ -294,8 +294,8 @@ class TestTransientFailures(unittest.TestCase):
     def test_network_errors_are_transient(self):
         from urllib.error import HTTPError, URLError
 
-        from app.core.pipeline import is_transient_error
-        from app.core.retry import RetryError
+        from versionpilot.core.pipeline import is_transient_error
+        from versionpilot.core.retry import RetryError
 
         for cause in (URLError("down"), TimeoutError("slow"),
                       HTTPError("u", 503, "busy", None, None),
@@ -311,8 +311,8 @@ class TestTransientFailures(unittest.TestCase):
     def test_permanent_errors_are_not_transient(self):
         from urllib.error import HTTPError
 
-        from app.core.pipeline import is_transient_error
-        from app.core.retry import RetryError
+        from versionpilot.core.pipeline import is_transient_error
+        from versionpilot.core.retry import RetryError
 
         for cause in (HTTPError("u", 403, "forbidden", None, None),
                       HTTPError("u", 404, "missing", None, None),
@@ -326,15 +326,15 @@ class TestTransientFailures(unittest.TestCase):
     def test_github_timeout_is_marked_transient(self):
         from urllib.error import URLError
 
-        from app.core.github_client import GitHubClientError
-        from app.core.models import SecurityMetrics
+        from versionpilot.core.github_client import GitHubClientError
+        from versionpilot.core.models import SecurityMetrics
 
         error = GitHubClientError("Failed to fetch repo metadata")
         error.__cause__ = URLError("timed out")
-        with patch("app.core.pipeline.fetch_repo_metrics", side_effect=error), \
-             patch("app.core.pipeline.fetch_dependencies", return_value=[]), \
-             patch("app.core.pipeline.check_dependency_freshness", return_value=[]), \
-             patch("app.core.pipeline.fetch_security_metrics",
+        with patch("versionpilot.core.pipeline.fetch_repo_metrics", side_effect=error), \
+             patch("versionpilot.core.pipeline.fetch_dependencies", return_value=[]), \
+             patch("versionpilot.core.pipeline.check_dependency_freshness", return_value=[]), \
+             patch("versionpilot.core.pipeline.fetch_security_metrics",
                    return_value=SecurityMetrics(0, 0, 0, 0)):
             report = run_pipeline("https://github.com/test/repo", config_path=str(_CONFIG_PATH))
         self.assertEqual(report.transient_failed_steps, ["github_data_collector"])

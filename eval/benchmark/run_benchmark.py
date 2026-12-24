@@ -58,25 +58,25 @@ if str(REPO_ROOT) not in sys.path:
 
 from packaging.version import InvalidVersion, Version  # noqa: E402
 
-from app import prompts  # noqa: E402
-from app.agents.llm_client import LLMClient  # noqa: E402 - also loads a .env file, if there is one
-from app.analysis import api_diff  # noqa: E402
-from app.analysis.changelog_analyzer import ChangelogAnalyzer  # noqa: E402
-from app.analysis.deprecated_api_scanner import DeprecatedAPIScanner  # noqa: E402
-from app.analysis.release_notes_fetcher import (  # noqa: E402
+from versionpilot import prompts  # noqa: E402
+from versionpilot.agents.llm_client import LLMClient  # noqa: E402 - also loads a .env file, if there is one
+from versionpilot.analysis import api_diff  # noqa: E402
+from versionpilot.analysis.changelog_analyzer import ChangelogAnalyzer  # noqa: E402
+from versionpilot.analysis.deprecated_api_scanner import DeprecatedAPIScanner  # noqa: E402
+from versionpilot.analysis.release_notes_fetcher import (  # noqa: E402
     ReleaseNotesFetcherError,
     fetch_release_notes_for_range,
 )
-from app.core.http import USER_AGENT  # noqa: E402
-from app.mcp_server import judging  # noqa: E402
-from app.mcp_server.project import (  # noqa: E402
+from versionpilot.core.http import USER_AGENT  # noqa: E402
+from versionpilot.mcp_server import judging  # noqa: E402
+from versionpilot.mcp_server.project import (  # noqa: E402
     find_import_sites,
     find_usage_sites,
     list_python_files,
     package_matcher,
     relative_path,
 )
-from app.tools.rules_extractor import RulesExtractor, parse_rules_reply  # noqa: E402
+from versionpilot.tools.rules_extractor import RulesExtractor, parse_rules_reply  # noqa: E402
 
 DATASET = HERE / "real_upgrades.jsonl"
 RESULTS_DIR = HERE / "results"
@@ -534,9 +534,9 @@ def _git(*args: str) -> str:
 
 
 def app_version() -> str:
-    """The last commit that changed VersionPilot's own code (app/), plus a mark for changes not committed yet."""
-    changes = _git("diff", "HEAD", "--", "app")
-    commit = _git("log", "-1", "--format=%H", "--", "app")
+    """The last commit that changed VersionPilot's own code (versionpilot/), plus a mark for changes not committed yet."""
+    changes = _git("diff", "HEAD", "--", "versionpilot")
+    commit = _git("log", "-1", "--format=%H", "--", "versionpilot")
     return f"{commit}+{hashlib.sha256(changes.encode()).hexdigest()[:8]}" if changes else commit
 
 

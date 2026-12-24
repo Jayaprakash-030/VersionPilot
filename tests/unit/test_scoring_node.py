@@ -4,7 +4,7 @@ from unittest.mock import patch
 
 import pytest
 
-from app.agents.scoring_node import scoring_node
+from versionpilot.agents.scoring_node import scoring_node
 
 
 def _base_state(**overrides) -> dict:
@@ -117,8 +117,8 @@ def test_scoring_node_breakdown_has_correct_keys():
 
 
 def test_scoring_node_config_version_is_forwarded():
-    with patch("app.agents.scoring_node.load_scoring_config") as mock_load:
-        from app.core.risk_scoring import ScoringConfig
+    with patch("versionpilot.agents.scoring_node.load_scoring_config") as mock_load:
+        from versionpilot.core.risk_scoring import ScoringConfig
         mock_load.return_value = ScoringConfig(
             version="v1",
             weights={"activity": 0.3, "dependency": 0.4, "security": 0.3},

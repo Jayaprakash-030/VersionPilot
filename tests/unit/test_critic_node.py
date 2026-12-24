@@ -6,9 +6,9 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from app.agents.critic_node import RISK_LABELS, _deterministic_check, critic_node
-from app.agents.graph import should_retry_or_report
-from app.agents.state import create_initial_state
+from versionpilot.agents.critic_node import RISK_LABELS, _deterministic_check, critic_node
+from versionpilot.agents.graph import should_retry_or_report
+from versionpilot.agents.state import create_initial_state
 
 
 # ---------------------------------------------------------------------------
@@ -118,7 +118,7 @@ class TestDeterministicCheck:
 # ---------------------------------------------------------------------------
 
 class TestCriticNodeFallback:
-    @patch("app.agents.critic_node.LLMClient.is_available", return_value=False)
+    @patch("versionpilot.agents.critic_node.LLMClient.is_available", return_value=False)
     def test_fallback_clean_state(self, _mock):
         state = _state(health_score=70.0, failed_steps=[], risk_level="medium")
         result = critic_node(state)
@@ -127,7 +127,7 @@ class TestCriticNodeFallback:
         trace_nodes = [e["node"] for e in result["agent_trace"]]
         assert "critic" in trace_nodes
 
-    @patch("app.agents.critic_node.LLMClient.is_available", return_value=False)
+    @patch("versionpilot.agents.critic_node.LLMClient.is_available", return_value=False)
     def test_fallback_suspicious_state_fails(self, _mock):
         state = _state(health_score=95.0, failed_steps=["github_data_collector"])
         result = critic_node(state)
@@ -140,8 +140,8 @@ class TestCriticNodeFallback:
 # ---------------------------------------------------------------------------
 
 class TestCriticNodeLLM:
-    @patch("app.agents.critic_node.LLMClient.is_available", return_value=True)
-    @patch("app.agents.critic_node.LLMClient")
+    @patch("versionpilot.agents.critic_node.LLMClient.is_available", return_value=True)
+    @patch("versionpilot.agents.critic_node.LLMClient")
     def test_llm_pass(self, MockLLM, _mock_avail):
         mock_instance = MagicMock()
         mock_instance.call.return_value = json.dumps({"passed": True, "feedback": ""})
@@ -152,8 +152,8 @@ class TestCriticNodeLLM:
         assert result["critic_passed"] is True
         assert result["critic_feedback"] == ""
 
-    @patch("app.agents.critic_node.LLMClient.is_available", return_value=True)
-    @patch("app.agents.critic_node.LLMClient")
+    @patch("versionpilot.agents.critic_node.LLMClient.is_available", return_value=True)
+    @patch("versionpilot.agents.critic_node.LLMClient")
     def test_llm_fail(self, MockLLM, _mock_avail):
         mock_instance = MagicMock()
         mock_instance.call.return_value = json.dumps({
@@ -167,8 +167,8 @@ class TestCriticNodeLLM:
         assert result["critic_passed"] is False
         assert "failed" in result["critic_feedback"].lower()
 
-    @patch("app.agents.critic_node.LLMClient.is_available", return_value=True)
-    @patch("app.agents.critic_node.LLMClient")
+    @patch("versionpilot.agents.critic_node.LLMClient.is_available", return_value=True)
+    @patch("versionpilot.agents.critic_node.LLMClient")
     def test_llm_bad_json_falls_back_to_deterministic(self, MockLLM, _mock_avail):
         mock_instance = MagicMock()
         mock_instance.call.return_value = "not valid json {{{"
@@ -182,8 +182,8 @@ class TestCriticNodeLLM:
         assert "fallback" in trace_statuses
 
     @pytest.mark.parametrize("invalid_passed", ["false", 1, None])
-    @patch("app.agents.critic_node.LLMClient.is_available", return_value=True)
-    @patch("app.agents.critic_node.LLMClient")
+    @patch("versionpilot.agents.critic_node.LLMClient.is_available", return_value=True)
+    @patch("versionpilot.agents.critic_node.LLMClient")
     def test_invalid_passed_type_falls_back(self, MockLLM, _mock_avail, invalid_passed):
         mock_instance = MagicMock()
         mock_instance.call.return_value = json.dumps({"passed": invalid_passed, "feedback": ""})
@@ -231,7 +231,7 @@ class TestShouldRetryOrReport:
 
 class TestRiskLabels:
     def test_labels_match_what_scoring_produces(self):
-        from app.core.pipeline import determine_risk_level
+        from versionpilot.core.pipeline import determine_risk_level
 
         produced = {
             determine_risk_level(score, []).lower() for score in (0.0, 49.0, 50.0, 74.0, 75.0, 100.0)
@@ -249,7 +249,7 @@ class TestRiskLabels:
         assert passed is True
 
     def test_prompt_names_the_real_labels(self):
-        from app.agents.critic_node import _SYSTEM_PROMPT
+        from versionpilot.agents.critic_node import _SYSTEM_PROMPT
 
         for label in ("Low", "Medium", "High", "Unknown"):
             assert f'"{label}"' in _SYSTEM_PROMPT

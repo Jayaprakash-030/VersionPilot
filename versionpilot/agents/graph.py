@@ -5,18 +5,18 @@ node is one step, and the state is the shared dictionary every node reads and
 updates. The order is evidence, scoring, critic, then either report (the end)
 or recovery, which loops back to evidence so the data is collected again. Every node is timed. The
 graph is built once when this file is imported. Main entry points: run_graph
-(used by the CLI in app/main.py) and build_graph.
+(used by the CLI in versionpilot/main.py) and build_graph.
 """
 
 import time
 from langgraph.graph import END, START, StateGraph
 
-from app.agents.critic_node import critic_node
-from app.agents.evidence_node import evidence_node
-from app.agents.recovery_node import recovery_node
-from app.agents.report_node import report_node
-from app.agents.scoring_node import scoring_node
-from app.agents.state import VersionPilotState, create_initial_state
+from versionpilot.agents.critic_node import critic_node
+from versionpilot.agents.evidence_node import evidence_node
+from versionpilot.agents.recovery_node import recovery_node
+from versionpilot.agents.report_node import report_node
+from versionpilot.agents.scoring_node import scoring_node
+from versionpilot.agents.state import VersionPilotState, create_initial_state
 
 
 # ---------------------------------------------------------------------------
@@ -146,7 +146,7 @@ def run_graph(
     Builds a blank starting state, runs the compiled graph with tracing labels
     (a run name, tags and the repo URL and run id as metadata, used by
     LangSmith, a tool for recording LLM runs), then stores the total running
-    time in telemetry["total_wall_ms"]. Called by the CLI in app/main.py.
+    time in telemetry["total_wall_ms"]. Called by the CLI in versionpilot/main.py.
 
     Args:
         repo_url: GitHub URL of the repository to analyze.

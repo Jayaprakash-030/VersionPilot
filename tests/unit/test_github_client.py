@@ -4,12 +4,12 @@ import os
 import unittest
 from datetime import datetime, timezone
 
-from app.core.github_client import GitHubClientError, _days_since, parse_repo_url
+from versionpilot.core.github_client import GitHubClientError, _days_since, parse_repo_url
 from email.message import Message
 from unittest.mock import patch
 from urllib.error import HTTPError
 
-from app.core.github_client import GitHubRepoNotFoundError, fetch_repo_metrics
+from versionpilot.core.github_client import GitHubRepoNotFoundError, fetch_repo_metrics
 
 
 class TestParseRepoUrl(unittest.TestCase):
@@ -41,7 +41,7 @@ class TestDaysSince(unittest.TestCase):
 class TestFetchRepoMetricsNotFound(unittest.TestCase):
     def test_missing_repo_raises_not_found_error(self) -> None:
         error = HTTPError("https://api.github.com/repos/o/r", 404, "Not Found", Message(), None)
-        with patch("app.core.github_client.open_github", side_effect=error) as mock_open:
+        with patch("versionpilot.core.github_client.open_github", side_effect=error) as mock_open:
             with self.assertRaises(GitHubRepoNotFoundError) as ctx:
                 fetch_repo_metrics("https://github.com/o/r")
         self.assertIn("not found", str(ctx.exception))
@@ -50,8 +50,8 @@ class TestFetchRepoMetricsNotFound(unittest.TestCase):
 
     def test_server_error_is_a_plain_client_error(self) -> None:
         error = HTTPError("https://api.github.com/repos/o/r", 502, "Bad Gateway", Message(), None)
-        with patch("app.core.github_client.open_github", side_effect=error), \
-             patch("app.core.retry.time.sleep"):
+        with patch("versionpilot.core.github_client.open_github", side_effect=error), \
+             patch("versionpilot.core.retry.time.sleep"):
             with self.assertRaises(GitHubClientError) as ctx:
                 fetch_repo_metrics("https://github.com/o/r")
         self.assertNotIsInstance(ctx.exception, GitHubRepoNotFoundError)
@@ -68,7 +68,7 @@ class TestGitHubToken(unittest.TestCase):
             body = {"pushed_at": "2026-01-01T00:00:00Z", "published_at": "2026-01-01T00:00:00Z", "total_count": 3}
             return io.BytesIO(json.dumps(body).encode("utf-8"))
 
-        with patch("app.core.github_client.open_github", side_effect=fake_open):
+        with patch("versionpilot.core.github_client.open_github", side_effect=fake_open):
             fetch_repo_metrics("https://github.com/o/r")
         self.assertEqual(len(sent), 3)
         self.assertTrue(all(url.startswith("https://api.github.com/") for url, _ in sent))

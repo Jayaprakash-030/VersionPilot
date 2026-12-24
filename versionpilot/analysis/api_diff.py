@@ -54,12 +54,12 @@ from urllib.request import Request, build_opener
 from packaging.tags import sys_tags
 from packaging.version import InvalidVersion, Version
 
-from app.analysis.release_notes_fetcher import (
+from versionpilot.analysis.release_notes_fetcher import (
     _SameHostRedirectHandler,
     _check_download_url,
     _read_limited,
 )
-from app.core.http import USER_AGENT
+from versionpilot.core.http import USER_AGENT
 
 SOURCE = "api_diff"
 CHANGELOG_SOURCE = "changelog"

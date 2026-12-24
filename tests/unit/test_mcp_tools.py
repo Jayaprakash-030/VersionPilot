@@ -5,10 +5,10 @@ from pathlib import Path
 
 import pytest
 
-from app import local_scan
-from app.core import dependency_freshness
-from app.core.models import SecurityMetrics
-from app.mcp_server import project, tools
+from versionpilot import local_scan
+from versionpilot.core import dependency_freshness
+from versionpilot.core.models import SecurityMetrics
+from versionpilot.mcp_server import project, tools
 
 
 NOTES = """\
@@ -498,8 +498,8 @@ def test_get_breaking_changes_says_when_no_notes(monkeypatch):
 
 
 def test_check_upgrade_server_mode_reports_partial_rules(sample_project, offline, monkeypatch):
-    from app import prompts
-    from app.tools.rules_extractor import RulesExtractor
+    from versionpilot import prompts
+    from versionpilot.tools.rules_extractor import RulesExtractor
 
     monkeypatch.setenv("VERSIONPILOT_MCP_JUDGE", "server")
     cut_off = (
