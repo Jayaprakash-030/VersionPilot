@@ -53,11 +53,13 @@ __all__ = [
 def _default_config_path() -> Path:
     """Find the bundled scoring config, resolved from this file, not the cwd.
 
-    Looks for a copy shipped inside the package (app/config/) first, then the
-    repository's top-level config/ folder.
+    Looks for the copy that a pip install ships inside the package
+    (app/_config/), then app/config/, then the repository's top-level
+    config/ folder.
     """
     package_dir = Path(__file__).resolve().parent
     candidates = (
+        package_dir / "_config" / "scoring_v1.yaml",
         package_dir / "config" / "scoring_v1.yaml",
         package_dir.parent / "config" / "scoring_v1.yaml",
     )
