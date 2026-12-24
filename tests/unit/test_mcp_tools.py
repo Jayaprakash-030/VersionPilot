@@ -1,0 +1,347 @@
+"""Tests for the read-only MCP tool functions (no network, no LLM, no mcp SDK)."""
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from app.core.models import DependencySpec
+from app.mcp_server import project, tools
+
+
+NOTES = """\
+## 2.0.0
+- Removed `oldlib.helpers.parse_date`, use `oldlib.dates.parse` instead (#123).
+- `oldlib.config.load` is deprecated and will be removed in 3.0.
+- Dropped support for Python 3.8, which is no longer supported.
+"""
+
+
+@pytest.fixture
+def sample_project(tmp_path: Path) -> Path:
+    (tmp_path / "requirements.txt").write_text(
+        "oldlib==1.4.0\nrequests>=2.31\nunpinned-pkg\n", encoding="utf-8"
+    )
+    pkg = tmp_path / "src"
+    pkg.mkdir()
+    (pkg / "main.py").write_text(
+        "import oldlib\n"
+        "from oldlib.helpers import parse_date\n"
+        "\n"
+        "value = oldlib.helpers.parse_date('2024-01-01')\n",
+        encoding="utf-8",
+    )
+    (pkg / "other.py").write_text("import requests\n", encoding="utf-8")
+    venv = tmp_path / ".venv" / "lib"
+    venv.mkdir(parents=True)
+    (venv / "ignored.py").write_text("import oldlib\n", encoding="utf-8")
+    return tmp_path
+
+
+@pytest.fixture
+def offline(monkeypatch):
+    latest = {"oldlib": "2.0.0", "requests": "2.32.3", "unpinned-pkg": "1.0.0"}
+    monkeypatch.setattr(tools, "_fetch_latest_pypi_version", lambda name: latest.get(name))
+    monkeypatch.setattr(
+        tools,
+        "_query_osv",
+        lambda deps: [
+            {"vulns": [{"id": "GHSA-1", "database_specific": {"severity": "HIGH"}}]}
+            if d.name == "oldlib"
+            else {}
+            for d in deps
+        ],
+    )
+
+    def fake_notes(package, version=None):
+        return {
+            "package": package,
+            "status": "ok",
+            "source": "github_release_span",
+            "from_version": "1.4.0",
+            "to_version": "2.0.0",
+            "latest_version": "2.0.0",
+            "upstream_repo_url": "https://github.com/example/oldlib",
+            "notes_text": NOTES,
+            "version_spec": version,
+        }
+
+    monkeypatch.setattr(tools, "fetch_dependency_release_notes", fake_notes)
+    return latest
+
+
+class FakeExtractor:
+    last_extraction_status = "ok"
+
+    def build_rules_dict(self, package, notes_text):
+        return {
+            package: {
+                "deprecated_symbols": {
+                    "oldlib.helpers.parse_date": {
+                        "replacement": "oldlib.dates.parse",
+                        "severity": "high",
+                        "note": "removed in 2.0",
+                    }
+                }
+            }
+        }
+
+
+@pytest.fixture(autouse=True)
+def reset_hooks():
+    yield
+    tools.set_rules_extractor_factory(None)
+    project.set_dependency_loader(None)
+
+
+# ----------------------------------------------------------------------
+# project helpers
+# ----------------------------------------------------------------------
+
+
+def test_resolve_project_path_rejects_missing(tmp_path):
+    with pytest.raises(project.ProjectPathError):
+        project.resolve_project_path(str(tmp_path / "nope"))
+
+
+def test_fallback_loader_reads_requirements_and_pyproject(tmp_path):
+    (tmp_path / "requirements.txt").write_text("a==1.0\n", encoding="utf-8")
+    (tmp_path / "pyproject.toml").write_text(
+        '[project]\nname="x"\ndependencies=["b>=2", "a==9"]\n', encoding="utf-8"
+    )
+    names = [s.name for s in project.load_dependencies(str(tmp_path))]
+    assert names == ["a", "b"]
+
+
+def test_custom_dependency_loader_is_used(tmp_path):
+    project.set_dependency_loader(lambda path: [DependencySpec("custom", "1.0")])
+    assert project.load_dependencies(str(tmp_path)) == [DependencySpec("custom", "1.0")]
+
+
+def test_iter_python_files_skips_virtualenvs(sample_project):
+    files = [p.name for p in project.iter_python_files(sample_project)]
+    assert "ignored.py" not in files
+    assert sorted(files) == ["main.py", "other.py"]
+
+
+def test_find_import_sites_uses_import_name_overrides(tmp_path):
+    (tmp_path / "a.py").write_text("import yaml\nfrom bs4 import BeautifulSoup\n", encoding="utf-8")
+    assert project.find_import_sites(tmp_path, "PyYAML") == [
+        {"file": "a.py", "line": 1, "module": "yaml"}
+    ]
+    assert project.find_import_sites(tmp_path, "beautifulsoup4")[0]["line"] == 2
+
+
+def test_file_inside_project_blocks_escape(sample_project):
+    with pytest.raises(project.ProjectPathError):
+        project.file_inside_project(sample_project, "../outside.py")
+
+
+# ----------------------------------------------------------------------
+# health_report
+# ----------------------------------------------------------------------
+
+
+def test_health_report_summarises_dependencies(sample_project, offline):
+    result = tools.health_report(str(sample_project))
+    assert result["status"] == "ok"
+    summary = result["summary"]
+    assert summary["total_dependencies"] == 3
+    assert summary["outdated_major"] == 1
+    assert summary["unpinned"] == 1
+    assert summary["vulnerable"] == 1
+    assert summary["vulnerabilities_by_severity"]["high"] == 1
+    assert summary["dependency_score"] == pytest.approx(66.67)
+    assert summary["security_score"] == 80.0
+    oldlib = next(r for r in result["dependencies"] if r["package"] == "oldlib")
+    assert oldlib["gap"] == "major"
+    assert oldlib["vulnerability"] == {"severity": "high", "ids": ["GHSA-1"]}
+
+
+def test_health_report_bad_path_returns_error(tmp_path, offline):
+    result = tools.health_report(str(tmp_path / "missing"))
+    assert result["status"] == "error"
+    assert "next_step" in result
+
+
+def test_health_report_reports_osv_failure_as_warning(sample_project, offline, monkeypatch):
+    def boom(deps):
+        raise TimeoutError("slow")
+
+    monkeypatch.setattr(tools, "_query_osv", boom)
+    result = tools.health_report(str(sample_project))
+    assert result["status"] == "ok"
+    assert any("OSV" in w for w in result["warnings"])
+
+
+# ----------------------------------------------------------------------
+# scan_project
+# ----------------------------------------------------------------------
+
+
+def test_scan_project_ranks_major_upgrades(sample_project, offline):
+    result = tools.scan_project(str(sample_project))
+    assert result["status"] == "ok"
+    assert [c["package"] for c in result["upgrades_waiting"]] == ["oldlib"]
+    first = result["upgrades_waiting"][0]
+    assert first["files_importing"] == 1
+    assert first["import_sites"] == 2
+    assert first["sample_files"] == ["src/main.py"]
+
+
+def test_scan_project_include_minor(sample_project, offline, monkeypatch):
+    monkeypatch.setattr(
+        tools, "_fetch_latest_pypi_version", lambda name: {"oldlib": "1.5.0", "requests": "2.40"}.get(name)
+    )
+    result = tools.scan_project(str(sample_project), include_minor=True)
+    assert {c["package"] for c in result["upgrades_waiting"]} == {"oldlib", "requests"}
+
+
+# ----------------------------------------------------------------------
+# get_breaking_changes
+# ----------------------------------------------------------------------
+
+
+def test_get_breaking_changes_splits_findings(offline):
+    result = tools.get_breaking_changes("oldlib", "1.4.0")
+    assert result["status"] == "ok"
+    assert result["to_version"] == "2.0.0"
+    assert result["source_link"] == "https://github.com/example/oldlib/releases"
+    assert any("parse_date" in t for t in result["breaking_changes"])
+    assert any("config.load" in t for t in result["deprecations"])
+
+
+def test_get_breaking_changes_validates_versions(offline):
+    assert tools.get_breaking_changes("oldlib", "")["status"] == "error"
+    assert tools.get_breaking_changes("oldlib", "1.0", "not a version")["status"] == "error"
+    assert tools.get_breaking_changes("", "1.0")["status"] == "error"
+
+
+def test_get_breaking_changes_uses_span_for_older_target(offline, monkeypatch):
+    calls = {}
+
+    def fake_span(repo, lo, hi):
+        calls["args"] = (repo, lo, hi)
+        return "- Removed `oldlib.thing` support completely in this version."
+
+    monkeypatch.setattr(tools, "fetch_release_notes_span", fake_span)
+    result = tools.get_breaking_changes("oldlib", "1.4.0", "1.9.0")
+    assert calls["args"] == ("https://github.com/example/oldlib", "1.4.0", "1.9.0")
+    assert result["to_version"] == "1.9.0"
+    assert len(result["breaking_changes"]) == 1
+
+
+def test_get_breaking_changes_unknown_package(monkeypatch):
+    monkeypatch.setattr(
+        tools, "fetch_dependency_release_notes", lambda p, v=None: {"status": "not_found"}
+    )
+    assert tools.get_breaking_changes("nope", "1.0")["status"] == "error"
+
+
+# ----------------------------------------------------------------------
+# check_upgrade
+# ----------------------------------------------------------------------
+
+
+def test_check_upgrade_finds_breaking_lines(sample_project, offline):
+    tools.set_rules_extractor_factory(FakeExtractor)
+    result = tools.check_upgrade(str(sample_project), "oldlib")
+    assert result["status"] == "ok"
+    assert result["from_version"] == "1.4.0"
+    assert result["to_version"] == "2.0.0"
+    lines = sorted((b["file"], b["line"]) for b in result["breakages"])
+    assert lines == [("src/main.py", 2), ("src/main.py", 4)]
+    first = result["breakages"][0]
+    assert first["old_api"] == "oldlib.helpers.parse_date"
+    assert first["replacement"] == "oldlib.dates.parse"
+    assert first["confidence"] == "ast_scan"
+    assert result["review_hints"]
+    assert result["import_site_count"] == 2
+
+
+def test_check_upgrade_without_llm_still_returns_hints(sample_project, offline):
+    def no_llm():
+        raise ImportError("openai not installed")
+
+    tools.set_rules_extractor_factory(no_llm)
+    result = tools.check_upgrade(str(sample_project), "oldlib")
+    assert result["status"] == "ok"
+    assert result["rules_status"] == "unavailable"
+    assert result["breakages"] == []
+    assert result["review_hints"]
+    assert "import_sites" in result["next_step"]
+
+
+def test_check_upgrade_unknown_and_unpinned(sample_project, offline):
+    assert tools.check_upgrade(str(sample_project), "flask")["status"] == "error"
+    assert tools.check_upgrade(str(sample_project), "unpinned-pkg")["status"] == "error"
+
+
+def test_check_upgrade_up_to_date(sample_project, monkeypatch):
+    monkeypatch.setattr(
+        tools,
+        "fetch_dependency_release_notes",
+        lambda p, v=None: {"status": "up_to_date", "to_version": "1.4.0", "latest_version": "1.4.0"},
+    )
+    result = tools.check_upgrade(str(sample_project), "oldlib")
+    assert result["up_to_date"] is True
+
+
+def test_check_upgrade_does_not_modify_project(sample_project, offline):
+    tools.set_rules_extractor_factory(FakeExtractor)
+    before = {p: p.read_bytes() for p in sample_project.rglob("*") if p.is_file()}
+    tools.check_upgrade(str(sample_project), "oldlib")
+    tools.health_report(str(sample_project))
+    tools.scan_project(str(sample_project))
+    after = {p: p.read_bytes() for p in sample_project.rglob("*") if p.is_file()}
+    assert before == after
+
+
+# ----------------------------------------------------------------------
+# suggest_fix
+# ----------------------------------------------------------------------
+
+
+def test_suggest_fix_full_path(sample_project):
+    result = tools.suggest_fix(
+        str(sample_project), "src/main.py", 4, "oldlib.helpers.parse_date", "oldlib.dates.parse"
+    )
+    assert result["after"] == "value = oldlib.dates.parse('2024-01-01')"
+    assert result["confidence"] == "text_substitution"
+
+
+def test_suggest_fix_from_import_keeps_local_name(sample_project):
+    result = tools.suggest_fix(
+        str(sample_project), "src/main.py", 2, "oldlib.helpers.parse_date", "oldlib.dates.parse"
+    )
+    assert result["after"] == "from oldlib.dates import parse as parse_date"
+
+
+def test_suggest_fix_does_not_guess_method_names(tmp_path):
+    (tmp_path / "a.py").write_text("df = df.append(other)\n", encoding="utf-8")
+    result = tools.suggest_fix(str(tmp_path), "a.py", 1, "pandas.DataFrame.append", "pandas.concat")
+    assert result["after"] is None
+    assert result["confidence"] == "manual"
+
+
+def test_suggest_fix_rejects_paths_outside_project(sample_project):
+    result = tools.suggest_fix(str(sample_project), "../../etc/passwd", 1, "x", "y")
+    assert result["status"] == "error"
+
+
+def test_suggest_fix_bad_line(sample_project):
+    result = tools.suggest_fix(str(sample_project), "src/main.py", 99, "x", "y")
+    assert result["status"] == "error"
+
+
+def test_suggest_fix_never_writes(sample_project):
+    target = sample_project / "src" / "main.py"
+    original = target.read_text(encoding="utf-8")
+    tools.suggest_fix(str(sample_project), "src/main.py", 4, "oldlib.helpers.parse_date", "oldlib.dates.parse")
+    assert target.read_text(encoding="utf-8") == original
+
+
+def test_upgrade_plan_prompt_mentions_tools():
+    text = tools.upgrade_plan_prompt("/repo", "pydantic", "2.0")
+    assert "pydantic to 2.0" in text
+    assert "check_upgrade" in text and "suggest_fix" in text
