@@ -154,3 +154,22 @@ def test_allow_dropping_all_heuristic_steps(MockLLM, _mock_avail):
     assert result["status"] == "ok"
     assert len(result["migration_plan"]["steps"]) == 1
     assert result["migration_plan"]["steps"][0]["type"] == "deprecated_api_replacement"
+
+
+@patch("app.agents.migration_filter.LLMClient.is_available", return_value=True)
+@patch("app.agents.migration_filter.LLMClient")
+def test_candidate_steps_reach_the_llm_as_untrusted_data(MockLLM, _mock_avail):
+    llm = MagicMock()
+    llm.call.return_value = json.dumps({"keep_ids": [], "rationale": ""})
+    llm.total_input_tokens = 0
+    llm.total_output_tokens = 0
+    llm.last_model_used = llm.model = "m"
+    MockLLM.return_value = llm
+
+    filter_migration_plan("https://github.com/example/repo", _plan(), _telemetry())
+
+    user_prompt = llm.call.call_args[0][1]
+    start = user_prompt.index("UNTRUSTED_CANDIDATE_STEPS START")
+    end = user_prompt.index("UNTRUSTED_CANDIDATE_STEPS END")
+    assert start < user_prompt.index("step-2") < end
+    assert user_prompt.index("repo_url") < start

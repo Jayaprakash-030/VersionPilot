@@ -115,6 +115,9 @@ _CRITICAL_STEPS = frozenset(
     }
 )
 
+# The steps whose failure makes the health score meaningless (public name).
+KEY_DATA_STEPS = _CRITICAL_STEPS
+
 
 def determine_risk_level(
     health_score: float,
