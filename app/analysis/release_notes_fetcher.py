@@ -166,6 +166,10 @@ def fetch_release_notes_span(
     return "\n\n".join(chunks)[:_NOTES_CHAR_LIMIT]
 
 
+# GitHub pages that are not repositories (e.g. a Sponsors link in project_urls).
+_NON_REPO_GITHUB_PATHS = frozenset({"sponsors", "orgs", "features", "marketplace", "apps"})
+
+
 def _extract_github_repo_url(
     project_urls: dict[str, str] | None, home_page: str | None
 ) -> str | None:
@@ -184,6 +188,8 @@ def _extract_github_repo_url(
         if parsed.netloc != "github.com":
             continue
         parts = [p for p in parsed.path.strip("/").split("/") if p]
+        if parts and parts[0].lower() in _NON_REPO_GITHUB_PATHS:
+            continue
         if len(parts) >= 2:
             return f"https://github.com/{parts[0]}/{parts[1]}"
     return None

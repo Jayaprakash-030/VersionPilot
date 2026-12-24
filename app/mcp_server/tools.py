@@ -26,12 +26,11 @@ from app.analysis.release_notes_fetcher import (
 )
 from app.core.dependency_freshness import (
     DependencyFreshnessError,
-    _fetch_latest_pypi_version,
-    _version_gap_level,
+    check_dependency_freshness,
 )
 from app.core.dependency_parser import DependencyParserError
-from app.core.models import DependencyMetrics, DependencySpec, SecurityMetrics
-from app.core.pipeline import compute_dependency_score, compute_security_score
+from app.core.models import DependencySpec
+from app.local_scan import analyze_local_project
 from app.core.retry import RetryError, run_with_retry
 from app.core.vulnerability_scanner import (
     _SEVERITY_RANK,
@@ -40,6 +39,7 @@ from app.core.vulnerability_scanner import (
 )
 
 from .project import (
+    NoDependencyFilesError,
     ProjectPathError,
     file_inside_project,
     find_import_sites,
@@ -87,6 +87,11 @@ def _error(message: str, next_step: str) -> dict[str, Any]:
 def _project_error(exc: Exception) -> dict[str, Any]:
     if isinstance(exc, ProjectPathError):
         return _error(str(exc), "Pass the absolute path of the project's root folder.")
+    if isinstance(exc, NoDependencyFilesError):
+        return _error(
+            str(exc),
+            "Pass the folder that holds the project's requirements.txt or pyproject.toml.",
+        )
     if isinstance(exc, DependencyParserError):
         return _error(
             f"Could not read the project's dependencies: {exc}",
@@ -97,22 +102,6 @@ def _project_error(exc: Exception) -> dict[str, Any]:
 
 def _current_version(spec: DependencySpec) -> str | None:
     return resolve_pin_lower_bound(spec.version)
-
-
-def _latest_version(package: str) -> tuple[str | None, str | None]:
-    """Return (latest_version, lookup_error)."""
-    try:
-        return _fetch_latest_pypi_version(package), None
-    except DependencyFreshnessError as exc:
-        return None, str(exc)
-
-
-def _gap(current: str | None, latest: str | None) -> str:
-    if current is None:
-        return "unpinned"
-    if latest is None:
-        return "unknown"
-    return _version_gap_level(current, latest)
 
 
 def _query_osv(dependencies: list[DependencySpec], timeout_seconds: int = 8) -> list[dict]:
@@ -221,66 +210,51 @@ def health_report(project_path: str) -> dict[str, Any]:
     """Score a local project's dependencies: outdated packages and known vulnerabilities."""
     try:
         root = resolve_project_path(project_path)
-        specs = load_dependencies(str(root))
+        report = analyze_local_project(root)
     except Exception as exc:  # noqa: BLE001
         return _project_error(exc)
 
-    truncated = len(specs) > MAX_DEPENDENCIES
-    specs = specs[:MAX_DEPENDENCIES]
-    vulns, osv_error = _vulnerabilities_by_package(specs)
+    specs = [DependencySpec(d["name"], d.get("version")) for d in report["dependencies"]]
+    vulns, osv_error = _vulnerabilities_by_package(specs[:MAX_DEPENDENCIES])
 
-    rows: list[dict[str, Any]] = []
-    lookup_errors: list[str] = []
-    for spec in specs:
-        current = _current_version(spec)
-        latest, err = _latest_version(spec.name)
-        if err:
-            lookup_errors.append(err)
-        row: dict[str, Any] = {
-            "package": spec.name,
-            "declared": spec.version,
-            "current": current,
-            "latest": latest,
-            "gap": _gap(current, latest),
+    rows = []
+    for dep in report["dependencies"]:
+        row = {
+            "package": dep["name"],
+            "declared": dep.get("version"),
+            "latest": dep.get("latest_version"),
+            "gap": dep.get("gap_level") if dep.get("freshness_status") == "ok" else dep.get("freshness_status"),
+            "outdated": dep.get("outdated", False),
         }
-        if spec.name in vulns:
-            row["vulnerability"] = vulns[spec.name]
+        if dep["name"] in vulns:
+            row["vulnerability"] = vulns[dep["name"]]
         rows.append(row)
-
-    outdated_major = sum(1 for r in rows if r["gap"] == "major")
-    outdated_any = sum(1 for r in rows if r["gap"] in {"major", "minor", "patch"})
-    counts = {"critical": 0, "high": 0, "medium": 0, "low": 0}
-    for info in vulns.values():
-        counts[info["severity"]] += 1
-    security = SecurityMetrics(**counts)
 
     result: dict[str, Any] = {
         "status": "ok",
-        "project_path": str(root),
+        "project_path": report["project_path"],
+        "health_score": report["health_score"],
+        "risk_level": report["risk_level"],
+        "breakdown": report["breakdown"],
         "summary": {
-            "total_dependencies": len(rows),
-            "outdated_major": outdated_major,
-            "outdated_any": outdated_any,
-            "unpinned": sum(1 for r in rows if r["gap"] == "unpinned"),
-            "vulnerable": len(vulns),
-            "vulnerabilities_by_severity": counts,
-            "dependency_score": compute_dependency_score(
-                DependencyMetrics(len(rows), outdated_major)
-            ),
-            "security_score": compute_security_score(security),
+            "total_dependencies": report["dependency_metrics"]["total_dependencies"],
+            "outdated": report["dependency_metrics"]["outdated_dependencies"],
+            "vulnerabilities_by_severity": report["security_metrics"],
+            "vulnerable_packages": sorted(vulns),
         },
-        "dependencies": rows,
-        "notes": [
-            "current is the lowest version the declared range allows, not the installed version",
-            "dependency_score counts only major-version gaps, like VersionPilot's default policy",
-        ],
+        "dependency_files": report["dependency_files"],
+        "dependencies": rows[:MAX_DEPENDENCIES],
+        "confidence_score": report["confidence_score"],
+        "notes": ["GitHub activity is not part of a local health score"],
     }
-    if truncated:
-        result["notes"].append(f"Only the first {MAX_DEPENDENCIES} dependencies were checked")
+    warnings = list(report.get("dependency_file_errors") or [])
+    warnings += [f"{k}: {v}" for k, v in (report.get("failed_reasons") or {}).items()]
     if osv_error:
-        result["warnings"] = [osv_error]
-    if lookup_errors:
-        result.setdefault("warnings", []).extend(lookup_errors[:5])
+        warnings.append(osv_error)
+    if len(rows) > MAX_DEPENDENCIES:
+        warnings.append(f"Only the first {MAX_DEPENDENCIES} dependencies are listed")
+    if warnings:
+        result["warnings"] = warnings
     return result
 
 
@@ -293,21 +267,26 @@ def scan_project(project_path: str, include_minor: bool = False) -> dict[str, An
         return _project_error(exc)
 
     wanted = {"major", "minor"} if include_minor else {"major"}
+    try:
+        rows = check_dependency_freshness(specs[:MAX_DEPENDENCIES])
+    except DependencyFreshnessError as exc:
+        return _error(f"PyPI lookup failed: {exc}", "Check the network connection and try again.")
+
     candidates: list[dict[str, Any]] = []
-    for spec in specs[:MAX_DEPENDENCIES]:
-        current = _current_version(spec)
-        latest, _ = _latest_version(spec.name)
-        gap = _gap(current, latest)
-        if gap not in wanted:
+    lookup_failed: list[str] = []
+    for row in rows:
+        if row["status"] == "lookup_failed":
+            lookup_failed.append(row["name"])
+        if row["status"] != "ok" or row["gap_level"] not in wanted:
             continue
-        sites = find_import_sites(root, spec.name)
+        sites = find_import_sites(root, row["name"])
         files = sorted({s["file"] for s in sites})
         candidates.append(
             {
-                "package": spec.name,
-                "current": current,
-                "latest": latest,
-                "gap": gap,
+                "package": row["name"],
+                "declared": row["current_version"],
+                "latest": row["latest_version"],
+                "gap": row["gap_level"],
                 "files_importing": len(files),
                 "import_sites": len(sites),
                 "sample_files": files[:5],
@@ -318,13 +297,16 @@ def scan_project(project_path: str, include_minor: bool = False) -> dict[str, An
         key=lambda c: (c["gap"] == "major", c["files_importing"], c["import_sites"]),
         reverse=True,
     )
-    return {
+    result: dict[str, Any] = {
         "status": "ok",
         "project_path": str(root),
         "upgrades_waiting": candidates[:MAX_LIST_ITEMS],
         "total_waiting": len(candidates),
         "next_step": "Call check_upgrade for a package to see which lines would break.",
     }
+    if lookup_failed:
+        result["warnings"] = [f"PyPI lookup failed for: {', '.join(lookup_failed[:10])}"]
+    return result
 
 
 def get_breaking_changes(
@@ -364,7 +346,7 @@ def get_breaking_changes(
 
     findings = _changelog_findings(package, notes)
     text = str(notes.get("notes_text") or "")
-    return {
+    result = {
         "status": "ok",
         "package": package,
         "from_version": notes.get("from_version"),
@@ -377,6 +359,12 @@ def get_breaking_changes(
         "notes_excerpt": text[:NOTES_EXCERPT_CHARS],
         "notes_truncated": len(text) > NOTES_EXCERPT_CHARS,
     }
+    if not text.strip():
+        result["next_step"] = (
+            "No release notes were found for this range. Read the package's changelog "
+            "or migration guide at source_link before upgrading."
+        )
+    return result
 
 
 def check_upgrade(
