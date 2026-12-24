@@ -2,30 +2,30 @@
 
 `real_upgrades.jsonl` holds 43 real cases where a public Python project fixed its code for a breaking or deprecating dependency upgrade. Each case points at the commit where the developers made the fix, so the lines they changed are a known answer. The benchmark runs VersionPilot on the project as it was just before that commit and checks whether it flags the same lines.
 
-The runner is not built yet. This folder only holds the dataset and how it will be scored.
+`run_benchmark.py` runs it, `score_benchmark.py` scores it, and the latest numbers are in `results/RESULTS.md`.
 
 ## Cases
 
-| Package | Cases | Labelled sites | Upgrades |
-|---|---|---|---|
-| numpy | 5 | 10 | 1.23 to 1.24, 1.26 to 2.0 |
-| django | 4 | 31 | 3.2 to 4.0, 4.1 to 5.1, 5.0 to 5.1 |
-| werkzeug | 4 | 8 | 1.0 to 2.1, 2.0 to 2.1, 2.1 to 2.2, 2.3 to 3.0 |
-| pandas | 3 | 32 | 1.5 to 2.0, 2.1 to 2.2 |
-| sqlalchemy | 3 | 57 | 1.4 to 2.0 |
-| openai | 3 | 38 | 0.28 to 1.0 |
-| pydantic | 3 | 277 | 1.10 to 2.0, 2.x to 3.0 |
-| pytest | 3 | 3 | 6.1 to 6.2, 7.2 to 8.0, 7.4 to 8.0 |
-| marshmallow | 3 | 87 | 2.x to 3.0, 3.23 to 4.0 |
-| flask | 2 | 21 | 2.2 to 2.3, 2.3 to 3.1 |
-| jinja2 | 2 | 12 | 2.11 to 3.1, 3.0 to 3.1 |
-| langchain | 2 | 3 | 0.0.350 to 0.1, 0.1 to 0.2 |
-| urllib3 | 2 | 18 | 1.26 to 2.0 |
-| scikit-learn | 2 | 5 | 0.22 to 0.24, 1.1 to 1.2 |
-| langchain-community | 1 | 1 | 0.2 to 0.3 |
-| matplotlib | 1 | 1 | 3.7 to 3.8 |
+| Package | Cases | Labelled sites | In scope | Upgrades |
+|---|---|---|---|---|
+| numpy | 5 | 10 | 10 | 1.23 to 1.24, 1.26 to 2.0 |
+| django | 4 | 31 | 31 | 3.2 to 4.0, 4.1 to 5.1, 5.0 to 5.1 |
+| werkzeug | 4 | 8 | 4 | 1.0 to 2.1, 2.0 to 2.1, 2.1 to 2.2, 2.3 to 3.0 |
+| pandas | 3 | 32 | 23 | 1.5 to 2.0, 2.1 to 2.2 |
+| sqlalchemy | 3 | 57 | 43 | 1.4 to 2.0 |
+| openai | 3 | 38 | 28 | 0.28 to 1.0 |
+| pydantic | 3 | 277 | 174 | 1.10 to 2.0, 2.x to 3.0 |
+| pytest | 3 | 3 | 3 | 6.1 to 6.2, 7.2 to 8.0, 7.4 to 8.0 |
+| marshmallow | 3 | 87 | 69 | 2.x to 3.0, 3.23 to 4.0 |
+| flask | 2 | 21 | 7 | 2.2 to 2.3, 2.3 to 3.1 |
+| jinja2 | 2 | 12 | 12 | 2.11 to 3.1, 3.0 to 3.1 |
+| langchain | 2 | 3 | 3 | 0.0.350 to 0.1, 0.1 to 0.2 |
+| urllib3 | 2 | 18 | 8 | 1.26 to 2.0 |
+| scikit-learn | 2 | 5 | 5 | 0.22 to 0.24, 1.1 to 1.2 |
+| langchain-community | 1 | 1 | 1 | 0.2 to 0.3 |
+| matplotlib | 1 | 1 | 1 | 3.7 to 3.8 |
 
-The projects range from small libraries (dataset, webargs, apispec) to large applications (zulip, redash, Netflix dispatch). 32 cases are removals, 7 are deprecations and 4 are behavior changes. 157 of the 604 labelled sites are in test files.
+The projects range from small libraries (dataset, webargs, apispec) to large applications (zulip, redash, Netflix dispatch). 32 cases are removals, 7 are deprecations and 4 are behavior changes. 157 of the 604 labelled sites are in test files. 422 of the 604 sites are in scope (see Change types below).
 
 ## Fields
 
@@ -53,8 +53,34 @@ Each `ground_truth` site has:
 | `before_lines` | First and last changed line of the old API use, in the base commit |
 | `after_lines` | The matching line range in the migration commit, or `null` when the lines were only deleted |
 | `old_api`, `new_api` | The API the code used and what replaced it |
+| `change_type` | What kind of change the site is, from the list under Change types |
+| `in_scope` | `true` when `change_type` is one VersionPilot is built to catch |
+| `scope_reason` | One line on why the site is out of scope; `null` when `in_scope` is `true` |
 | `excerpt_before` | The first changed line, trimmed to 160 characters |
 | `is_test` | Whether the file is a test file |
+
+## Change types
+
+Every site was tagged by reading the diff at that site in the migration commit, not just the `old_api` text.
+
+In scope (what VersionPilot is built to catch):
+
+| `change_type` | Sites | Meaning |
+|---|---|---|
+| `removed_api` | 185 | The function, class, module or attribute is gone in `to_version` and the code has to be rewritten (`DataFrame.append`, `openai.ChatCompletion`, `pydantic.error_wrappers`) |
+| `renamed_api` | 61 | The old name or import path is gone and the same thing lives under a new one (`force_text` to `force_str`, `np.float_` to `np.float64`, `jinja2.Markup` to `markupsafe.Markup`) |
+| `signature_change` | 59 | The API still exists but an argument, or an argument value, it accepted was removed or renamed (`whereclause=`, `method_whitelist=`, `select([...])`, `pytest.warns(None)`) |
+| `deprecated_api` | 117 | The API still works in `to_version` but is deprecated there (`@validator`, `class Config`, `CheckConstraint(check=...)`, `np.row_stack`) |
+
+Out of scope:
+
+| `change_type` | Sites | Meaning |
+|---|---|---|
+| `behavior_change` | 153 | Same name and arguments, different behavior (`Optional[X]` without a default is required in pydantic 2, SQLAlchemy 2 rows are tuples, openai 1.0 responses are objects) |
+| `unrelated_cleanup` | 12 | Changed in the same commit but not needed for the upgrade (a dead import branch, a stdlib `json.JSONEncoder`, a helper that still exists) |
+| `other` | 17 | A knock-on edit with no call to the upgraded package on the line, such as the project's own class being renamed, or an import of a module that still exists |
+
+102 of the 153 `behavior_change` sites are pydantic 2's `Optional[X]` fields without a default (56 in Netflix dispatch, 46 in Powertools).
 
 ## How cases were chosen
 
@@ -69,18 +95,42 @@ Only references and one-line excerpts are stored, never copies of the projects.
 
 - `ground_truth_complete` is `false` for 7 cases: `dispatch-pydantic2` (144 files changed, only rule-matched sites labelled), `aider-openai1` and `llm-openai1` (the client rewrite also reshapes streaming and plumbing code), `redash-sqlalchemy2`, `redash-flask3`, `featuretools-pandas2` and `webargs-marshmallow4`. For these, score only recall on the labelled sites; extra findings are not counted as false alarms.
 - Some cases fixed a deprecation before the removal shipped (for example `force_text`, `iteritems`, `contextfunction`). Their `to_version` is the release that removed the API.
-- `webargs-pytest-yield-fixture` and `mem0-pydantic2-config` are deprecations that have not been removed yet.
+- `webargs-pytest-yield-fixture` and `mem0-pydantic2-config` are deprecations that have not been removed yet. For `mem0-pydantic2-config` the range is 1.10 to 2.0, the release that deprecated class-based `Config`, since pydantic 3.0 isn't released.
+- `flask-restx-werkzeug21-get-json` and `docker-py-urllib3-2` have no in-scope sites, so they only count toward overall recall.
+- `dispatch-pydantic2` holds 168 of the 422 in-scope sites. Report in-scope recall with and without it, so one large case doesn't decide the headline.
+- `redash-flask3` labels `werkzeug.utils.safe_join`, a Werkzeug API, because the same commit moved Werkzeug to 3.1. A scan of the Flask upgrade alone may not see it.
 
-## Scoring plan
+## Running it
+
+To rerun the whole benchmark and score it:
+
+```
+pip install -e ".[api-diff]"
+python3 eval/benchmark/run_benchmark.py --mode no_key && python3 eval/benchmark/score_benchmark.py --mode no_key
+```
+
+- `--mode no_key` (default) uses no AI: the old-vs-new API comparison plus release-note hints. Findings are tagged `confirmed`, `possible` (matched by method name only) or `notes_hint`, and each is scored on its own and added together.
+- `--mode llm_rules` adds VersionPilot's AI rules extraction from the release notes, and `--mode plain_ai` is the plain coding AI baseline. Both need a key in the environment (`VERSIONPILOT_LLM_API_KEY` with `VERSIONPILOT_LLM_PROVIDER`, or `OPENAI_API_KEY` / `ANTHROPIC_API_KEY`).
+- `--cases id1 id2` runs only those cases.
+- Reruns are cheap: shallow clones of each case (at its before-fix commit) and the downloaded package versions are kept in `~/.cache/versionpilot-bench` (set `VERSIONPILOT_BENCH_CACHE` or `--cache-dir` to move it) and reused. `--clear-cache` deletes it first. The clones are only read, never run.
+- Version labels become exact releases: the newest release in the `from_version` series and the first release in the `to_version` series (numpy `1.26` to `2.0` is 1.26.4 to 2.0.0).
+- Results go to `results/raw_<mode>.jsonl` and `results/scores_<mode>.json`, each tagged with `PROMPTS_VERSION`, the VersionPilot commit and the griffe version.
+- `results/false_alarm_review.json` lists findings checked by hand that match no labelled site but are real uses of a removed or deprecated API; the scorer doesn't count those as false alarms.
+
+## Scoring
 
 For each case:
 
-1. Check out `base_commit` and pin `package` to `to_version` for the scan.
+1. Check out `base_commit`.
 2. Run VersionPilot for that one package upgrade, `from_version` to `to_version`.
 3. A finding is a caught break when its file matches a ground-truth site and its line falls inside `before_lines`, allowing 2 lines either side.
-4. Report per case: caught breaks (recall), false alarms (findings that match no site), and precision. Report test-file sites separately, since some tools skip tests.
-5. Sum across cases, overall and per package and per `change_kind`.
+4. **In-scope recall** (the headline number): caught sites divided by sites with `in_scope: true`.
+5. **Overall recall**, reported separately: caught sites divided by all sites. This shows what VersionPilot doesn't cover, such as behavior changes.
+6. **False alarms**: findings that match no ground-truth site at all, in or out of scope, and that don't point at a real use of a deprecated or removed API of `package` that is still in the code. A finding on an out-of-scope site is not a false alarm. Cases with `ground_truth_complete: false` count no false alarms.
+7. Precision: matched findings divided by all findings.
+8. Report test-file sites separately, since some tools skip tests.
+9. Sum across cases, overall and per package, per `change_kind` and per `change_type`.
 
-Baseline: run the same cases through a plain coding AI with no VersionPilot, given the same base snapshot and the instruction "find the code that breaks when upgrading `package` from `from_version` to `to_version`". Score it the same way.
+Baseline: run the same cases through a plain coding AI with no VersionPilot, given the same base snapshot and the instruction "find the code that breaks when upgrading `package` from `from_version` to `to_version`". Score it exactly the same way: the same in-scope and overall recall, and the same false-alarm rules.
 
 Every result row records `PROMPTS_VERSION` from `app/prompts.py`, so a prompt change can be compared against earlier runs on the same cases. The planned API comparison (old vs new package versions) gets its own run tagged the same way, so its effect shows as a before-and-after on the same cases.

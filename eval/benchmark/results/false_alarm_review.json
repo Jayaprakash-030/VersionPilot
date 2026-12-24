@@ -1,0 +1,226 @@
+{
+ "apispec-marshmallow3-data-key|apispec/ext/marshmallow/__init__.py|78|marshmallow.fields.List.container": {
+  "verdict": "real_use",
+  "why": "List.container was renamed to List.inner in marshmallow 3"
+ },
+ "apispec-marshmallow3-data-key|apispec/ext/marshmallow/__init__.py|79|marshmallow.fields.List.container": {
+  "verdict": "real_use",
+  "why": "List.container was renamed to List.inner in marshmallow 3"
+ },
+ "apispec-marshmallow3-data-key|apispec/ext/marshmallow/swagger.py|16|marshmallow.compat": {
+  "verdict": "real_use",
+  "why": "marshmallow.compat was removed in marshmallow 3"
+ },
+ "apispec-marshmallow3-data-key|apispec/ext/marshmallow/swagger.py|330|marshmallow.fields.List.container": {
+  "verdict": "real_use",
+  "why": "List.container was renamed to List.inner in marshmallow 3"
+ },
+ "chroma-openai1|chromadb/utils/embedding_functions.py|124|openai.api_base": {
+  "verdict": "real_use",
+  "why": "module-level api_base is gone in openai 1.0"
+ },
+ "chroma-openai1|examples/chat_with_your_documents/main.py|56|openai.ChatCompletion": {
+  "verdict": "real_use",
+  "why": "openai.ChatCompletion was removed in openai 1.0"
+ },
+ "django-extensions-force-text|django_extensions/admin/__init__.py|55|django.conf.urls.url": {
+  "verdict": "real_use",
+  "why": "django.conf.urls.url was removed in Django 4.0"
+ },
+ "django-extensions-force-text|django_extensions/management/commands/show_template_tags.py|11|django.utils.encoding.smart_text": {
+  "verdict": "real_use",
+  "why": "smart_text was removed in Django 4.0"
+ },
+ "django-extensions-force-text|django_extensions/management/signals.py|13|django.dispatch.Signal": {
+  "verdict": "real_use",
+  "why": "Signal(providing_args=...) was removed in Django 4.0"
+ },
+ "django-extensions-force-text|django_extensions/management/signals.py|14|django.dispatch.Signal": {
+  "verdict": "real_use",
+  "why": "Signal(providing_args=...) was removed in Django 4.0"
+ },
+ "django-extensions-force-text|tests/management/commands/test_show_urls.py|3|django.conf.urls.url": {
+  "verdict": "real_use",
+  "why": "django.conf.urls.url was removed in Django 4.0"
+ },
+ "django-extensions-force-text|tests/testapp/urls.py|19|django.conf.urls.url": {
+  "verdict": "real_use",
+  "why": "django.conf.urls.url was removed in Django 4.0"
+ },
+ "django-extensions-index-together|django_extensions/management/commands/generate_password.py|28|django.contrib.auth.models.BaseUserManager.make_random_password": {
+  "verdict": "real_use",
+  "why": "make_random_password was removed in Django 5.1"
+ },
+ "django-extensions-index-together|django_extensions/management/commands/generate_password.py|30|django.contrib.auth.models.BaseUserManager.make_random_password": {
+  "verdict": "real_use",
+  "why": "make_random_password was removed in Django 5.1"
+ },
+ "django-extensions-smart-text|tests/management/commands/test_show_urls.py|4|django.conf.urls.url": {
+  "verdict": "real_use",
+  "why": "django.conf.urls.url was removed in Django 4.0"
+ },
+ "django-extensions-smart-text|tests/testapp/urls.py|19|django.conf.urls.url": {
+  "verdict": "real_use",
+  "why": "django.conf.urls.url was removed in Django 4.0"
+ },
+ "flask-admin-jinja2-contextfunction|flask_admin/_compat.py|97|jinja2.contextfunction": {
+  "verdict": "real_use",
+  "why": "contextfunction was removed in Jinja 3.1"
+ },
+ "flask-restx-werkzeug2-baseresponse|flask_restx/api.py|398|werkzeug.wrappers.BaseResponse": {
+  "verdict": "real_use",
+  "why": "BaseResponse was removed in Werkzeug 2.1"
+ },
+ "flask-restx-werkzeug2-baseresponse|flask_restx/resource.py|46|werkzeug.wrappers.BaseResponse": {
+  "verdict": "real_use",
+  "why": "BaseResponse was removed in Werkzeug 2.1"
+ },
+ "flask-restx-werkzeug21-get-json|flask_restx/api.py|43|werkzeug.wrappers.BaseResponse": {
+  "verdict": "real_use",
+  "why": "BaseResponse was removed in Werkzeug 2.1"
+ },
+ "flask-restx-werkzeug21-get-json|flask_restx/resource.py|11|werkzeug.wrappers.BaseResponse": {
+  "verdict": "real_use",
+  "why": "BaseResponse was removed in Werkzeug 2.1"
+ },
+ "flask-restx-werkzeug3-version|flask_restx/api.py|31|werkzeug.__version__": {
+  "verdict": "real_use",
+  "why": "werkzeug.__version__ was removed in Werkzeug 3.0"
+ },
+ "flask-restx-werkzeug3-version|flask_restx/api.py|33|werkzeug.__version__": {
+  "verdict": "real_use",
+  "why": "werkzeug.__version__ was removed in Werkzeug 3.0"
+ },
+ "gpt-engineer-langchain-community|gpt_engineer/core/ai.py|13|langchain.chat_models.AzureChatOpenAI": {
+  "verdict": "real_use",
+  "why": "langchain.chat_models imports are deprecated in 0.1 (moved to langchain_community)"
+ },
+ "gpt-engineer-langchain-community|gpt_engineer/core/ai.py|13|langchain.chat_models.ChatOpenAI": {
+  "verdict": "real_use",
+  "why": "langchain.chat_models imports are deprecated in 0.1 (moved to langchain_community)"
+ },
+ "mlxtend-sklearn12-load-boston|mlxtend/feature_selection/tests/test_column_selector.py|100|sklearn.datasets.load_boston": {
+  "verdict": "real_use",
+  "why": "load_boston was removed in scikit-learn 1.2"
+ },
+ "mlxtend-sklearn12-load-boston|mlxtend/feature_selection/tests/test_column_selector.py|67|sklearn.datasets.load_boston": {
+  "verdict": "real_use",
+  "why": "load_boston was removed in scikit-learn 1.2"
+ },
+ "mlxtend-sklearn12-load-boston|mlxtend/feature_selection/tests/test_column_selector.py|74|sklearn.datasets.load_boston": {
+  "verdict": "real_use",
+  "why": "load_boston was removed in scikit-learn 1.2"
+ },
+ "mlxtend-sklearn12-load-boston|mlxtend/feature_selection/tests/test_column_selector.py|84|sklearn.datasets.load_boston": {
+  "verdict": "real_use",
+  "why": "load_boston was removed in scikit-learn 1.2"
+ },
+ "powertools-pydantic2-parser|aws_lambda_powertools/utilities/parser/models/apigw.py|4|pydantic.root_validator": {
+  "verdict": "real_use",
+  "why": "@root_validator is deprecated in pydantic 2"
+ },
+ "powertools-pydantic2-parser|aws_lambda_powertools/utilities/parser/models/cloudwatch.py|8|pydantic.validator": {
+  "verdict": "real_use",
+  "why": "@validator is deprecated in pydantic 2"
+ },
+ "powertools-pydantic2-parser|aws_lambda_powertools/utilities/parser/models/kafka.py|4|pydantic.validator": {
+  "verdict": "real_use",
+  "why": "@validator is deprecated in pydantic 2"
+ },
+ "powertools-pydantic2-parser|aws_lambda_powertools/utilities/parser/models/kinesis.py|5|pydantic.validator": {
+  "verdict": "real_use",
+  "why": "@validator is deprecated in pydantic 2"
+ },
+ "powertools-pydantic2-parser|aws_lambda_powertools/utilities/parser/models/kinesis_firehose.py|3|pydantic.validator": {
+  "verdict": "real_use",
+  "why": "@validator is deprecated in pydantic 2"
+ },
+ "powertools-pydantic2-parser|aws_lambda_powertools/utilities/parser/models/kinesis_firehose_sqs.py|4|pydantic.validator": {
+  "verdict": "real_use",
+  "why": "@validator is deprecated in pydantic 2"
+ },
+ "powertools-pydantic2-parser|aws_lambda_powertools/utilities/parser/models/s3.py|4|pydantic.root_validator": {
+  "verdict": "real_use",
+  "why": "@root_validator is deprecated in pydantic 2"
+ },
+ "powertools-pydantic2-parser|aws_lambda_powertools/utilities/parser/models/sns.py|5|pydantic.root_validator": {
+  "verdict": "real_use",
+  "why": "@root_validator is deprecated in pydantic 2"
+ },
+ "powertools-pydantic2-parser|examples/parser/src/extending_built_in_models_with_json_validator.py|3|pydantic.validator": {
+  "verdict": "real_use",
+  "why": "@validator is deprecated in pydantic 2"
+ },
+ "webargs-marshmallow3-fail|src/webargs/asyncparser.py|52|marshmallow.fields.Boolean.load_from": {
+  "verdict": "real_use",
+  "why": "Field.load_from was removed in marshmallow 3"
+ },
+ "webargs-marshmallow3-fail|src/webargs/asyncparser.py|54|marshmallow.fields.Boolean.load_from": {
+  "verdict": "real_use",
+  "why": "Field.load_from was removed in marshmallow 3"
+ },
+ "webargs-marshmallow3-fail|src/webargs/asyncparser.py|56|marshmallow.fields.Boolean.load_from": {
+  "verdict": "real_use",
+  "why": "Field.load_from was removed in marshmallow 3"
+ },
+ "webargs-marshmallow3-fail|src/webargs/core.py|256|marshmallow.fields.Boolean.load_from": {
+  "verdict": "real_use",
+  "why": "Field.load_from was removed in marshmallow 3"
+ },
+ "webargs-marshmallow3-fail|src/webargs/core.py|258|marshmallow.fields.Boolean.load_from": {
+  "verdict": "real_use",
+  "why": "Field.load_from was removed in marshmallow 3"
+ },
+ "webargs-marshmallow3-fail|src/webargs/core.py|260|marshmallow.fields.Boolean.load_from": {
+  "verdict": "real_use",
+  "why": "Field.load_from was removed in marshmallow 3"
+ },
+ "webargs-marshmallow3-fail|tests/test_core.py|382|marshmallow.ValidationError.field_names": {
+  "verdict": "real_use",
+  "why": "ValidationError.field_names was removed in marshmallow 3"
+ },
+ "webargs-marshmallow3-fail|tests/test_core.py|401|marshmallow.ValidationError.field_names": {
+  "verdict": "real_use",
+  "why": "ValidationError.field_names was removed in marshmallow 3"
+ },
+ "webargs-marshmallow3-fail|tests/test_core.py|974|marshmallow.SchemaOpts.strict": {
+  "verdict": "real_use",
+  "why": "the strict option was removed in marshmallow 3"
+ },
+ "yellowbrick-matplotlib38-stem|tests/test_style/test_colors.py|204|matplotlib.cm.get_cmap": {
+  "verdict": "real_use",
+  "why": "matplotlib.cm.get_cmap is deprecated since 3.7 (removed in 3.9)"
+ },
+ "yellowbrick-matplotlib38-stem|tests/test_style/test_colors.py|217|matplotlib.cm.get_cmap": {
+  "verdict": "real_use",
+  "why": "matplotlib.cm.get_cmap is deprecated since 3.7 (removed in 3.9)"
+ },
+ "yellowbrick-matplotlib38-stem|tests/test_style/test_colors.py|267|matplotlib.cm.get_cmap": {
+  "verdict": "real_use",
+  "why": "matplotlib.cm.get_cmap is deprecated since 3.7 (removed in 3.9)"
+ },
+ "yellowbrick-matplotlib38-stem|yellowbrick/features/base.py|408|matplotlib.cm.get_cmap": {
+  "verdict": "real_use",
+  "why": "matplotlib.cm.get_cmap is deprecated since 3.7 (removed in 3.9)"
+ },
+ "yellowbrick-matplotlib38-stem|yellowbrick/style/colors.py|104|matplotlib.cm.get_cmap": {
+  "verdict": "real_use",
+  "why": "matplotlib.cm.get_cmap is deprecated since 3.7 (removed in 3.9)"
+ },
+ "yellowbrick-sklearn024-metrics-module|docs/api/features/manifold.py|123|sklearn.datasets.samples_generator": {
+  "verdict": "real_use",
+  "why": "removed in scikit-learn 0.24"
+ },
+ "yellowbrick-sklearn024-metrics-module|examples/balavenkatesan/testing.py|38|sklearn.datasets.base": {
+  "verdict": "real_use",
+  "why": "removed in scikit-learn 0.24"
+ },
+ "yellowbrick-sklearn024-metrics-module|yellowbrick/classifier/threshold.py|30|sklearn.utils.safe_indexing": {
+  "verdict": "real_use",
+  "why": "removed in scikit-learn 0.24"
+ },
+ "yellowbrick-sklearn024-metrics-module|yellowbrick/cluster/elbow.py|39|sklearn.metrics.calinski_harabaz_score": {
+  "verdict": "real_use",
+  "why": "removed in scikit-learn 0.23"
+ }
+}
