@@ -2,8 +2,11 @@
 
 It works on the AST (abstract syntax tree, Python's parsed view of source
 code), so it reads code structure without running it. Which names count as
-deprecated comes from a rules dict, usually extracted from release notes by
-an LLM (large language model, the AI model) earlier in the agent pipeline.
+deprecated comes from a rules dict. Rules come from two places: an LLM
+(large language model, the AI model) reading the release notes, and
+api_diff.py, which compares the old and new versions' code directly. Each
+rule says which in its "source" ("changelog", "api_diff" or both), and
+each finding carries that source so reports can show it.
 Called from the tool registry (scan_deprecated_apis) and the MCP server
 (Model Context Protocol, a standard way for AI assistants to call tools);
 its findings feed
@@ -54,6 +57,9 @@ class DeprecatedAPIFinding:
         replacement: What to use instead, from the rule (may be empty).
         severity: How serious the rule says it is; "medium" when not given.
         note: Any extra explanation from the rule (may be empty).
+        source: Where the rule came from: "changelog" (the release notes),
+            "api_diff" (comparing the two versions' code) or
+            "changelog+api_diff" (both).
     """
     package: str
     symbol: str
@@ -62,6 +68,7 @@ class DeprecatedAPIFinding:
     replacement: str
     severity: str
     note: str
+    source: str = "changelog"
 
     def to_dict(self) -> Dict[str, Any]:
         """Turn this finding into a plain dictionary so it can be saved as JSON."""
@@ -78,6 +85,9 @@ class DeprecatedAPIScanner:
 
     The rules dict looks like
     ``{"package": {"deprecated_symbols": {"pkg.old_func": {"replacement": ..., "severity": ..., "note": ...}}}}``.
+    A rule may also hold "source" and "call_checks". A rule with call_checks
+    (an argument change found by api_diff) matches only calls that the
+    change breaks, not every use of the name; see _call_problems.
     """
     def __init__(self, rules: Dict[str, Any] | None = None) -> None:
         """Store the rules to check against; with no rules (or an empty dict) nothing is ever flagged."""
@@ -194,12 +204,41 @@ class DeprecatedAPIScanner:
             return []
 
         symbol_uses = list(self._extract_symbol_uses(tree))
+        calls: List[_Call] | None = None
         findings: List[DeprecatedAPIFinding] = []
         seen_findings: set[tuple[str, str, int]] = set()
 
         for package, package_rules in self.rules.items():
             deprecated = package_rules.get("deprecated_symbols", {})
             for symbol, metadata in deprecated.items():
+                checks = metadata.get("call_checks")
+                if checks:
+                    if calls is None:
+                        calls = list(self._extract_calls(tree))
+                    for call in calls:
+                        if call.name != symbol:
+                            continue
+                        problems = _call_problems(call, checks)
+                        finding_key = (symbol, file_path, call.line)
+                        if not problems or finding_key in seen_findings:
+                            continue
+                        seen_findings.add(finding_key)
+                        severity = max(
+                            (p[1] for p in problems), key=lambda s: _SEVERITY_RANK.get(s, 0)
+                        )
+                        findings.append(
+                            DeprecatedAPIFinding(
+                                package=package,
+                                symbol=symbol,
+                                file_path=file_path,
+                                line=call.line,
+                                replacement=str(metadata.get("replacement", "")),
+                                severity=severity,
+                                note="; ".join(p[0] for p in problems),
+                                source=str(metadata.get("source", "changelog")),
+                            )
+                        )
+                    continue
                 for used_symbol, line in symbol_uses:
                     if used_symbol == symbol or used_symbol.startswith(symbol + "."):
                         finding_key = (symbol, file_path, line)
@@ -215,10 +254,44 @@ class DeprecatedAPIScanner:
                                 replacement=str(metadata.get("replacement", "")),
                                 severity=str(metadata.get("severity", "medium")),
                                 note=str(metadata.get("note", "")),
+                                source=str(metadata.get("source", "changelog")),
                             )
                         )
 
         return findings
+
+    def _extract_calls(self, tree: ast.AST) -> Iterable["_Call"]:
+        """List every call whose function is an imported name, written with the real module name.
+
+        ``from pkg import f; f(1, x=2)`` and ``import pkg; pkg.f(1, x=2)``
+        both give a _Call named "pkg.f" with one positional argument and the
+        keyword "x". Calls on local variables (``df.append(...)``) are
+        skipped, as in _extract_symbol_uses.
+        """
+        bindings = self._extract_module_bindings(tree)
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call):
+                continue
+            func = node.func
+            if isinstance(func, ast.Name):
+                name = bindings.get(func.id)
+            elif isinstance(func, ast.Attribute):
+                full = self._attribute_to_str(func)
+                name = None
+                if full:
+                    root, separator, remainder = full.partition(".")
+                    if root in bindings:
+                        name = f"{bindings[root]}{separator}{remainder}"
+            else:
+                name = None
+            if not name:
+                continue
+            positional = sum(1 for arg in node.args if not isinstance(arg, ast.Starred))
+            keywords = frozenset(kw.arg for kw in node.keywords if kw.arg)
+            unpacked = any(isinstance(arg, ast.Starred) for arg in node.args) or any(
+                kw.arg is None for kw in node.keywords
+            )
+            yield _Call(name, node.lineno, positional, keywords, unpacked)
 
     def _extract_symbol_uses(self, tree: ast.AST) -> Iterable[tuple[str, int]]:
         """List every dotted name the code uses, with its line number, written with the real module name.
@@ -294,3 +367,74 @@ class DeprecatedAPIScanner:
             return None
 
         return ".".join(reversed(parts))
+
+
+_SEVERITY_RANK = {"high": 3, "medium": 2, "low": 1}
+
+
+@dataclass(frozen=True)
+class _Call:
+    """One call to an imported function: its full name, line, how many arguments were passed by position, and which by name."""
+    name: str
+    line: int
+    positional: int
+    keywords: frozenset
+    unpacked: bool  # *args or **kwargs used, so the arguments cannot all be seen
+
+
+def _call_problems(call: _Call, checks: Iterable[Dict[str, Any]]) -> List[tuple[str, str]]:
+    """Say which of a rule's argument changes break this call, as (reason, severity) pairs.
+
+    Each check comes from api_diff and names one argument, its old position
+    when it could be passed by position, and what changed:
+    - removed: breaks when the call passes the argument by name or fills
+      its old position.
+    - moved / keyword_only_now: breaks when the call fills the old position.
+    - positional_only_now: breaks when the call passes it by name.
+    - now_required: breaks when the call does not pass it at all.
+    - default_changed: the call relies on the old default when it does not
+      pass the argument; flagged as low severity.
+    - anything else: flagged on every call.
+    A call that uses *args or **kwargs is flagged for any check it might
+    hit, with a reason saying it could not be checked fully.
+    """
+    problems: List[tuple[str, str]] = []
+    for check in checks:
+        kind = str(check.get("check", ""))
+        param = str(check.get("param", ""))
+        position = check.get("position")
+        severity = str(check.get("severity", "high"))
+        by_name = param in call.keywords
+        by_position = isinstance(position, int) and call.positional > position
+        passed = by_name or by_position
+        if kind == "removed":
+            if passed:
+                problems.append((f"passes '{param}', which was removed", severity))
+            elif call.unpacked:
+                problems.append((f"may pass '{param}' (removed) through *args or **kwargs", severity))
+        elif kind == "moved":
+            if by_position:
+                problems.append((f"passes '{param}' by position, and its position changed", severity))
+        elif kind == "keyword_only_now":
+            if by_position:
+                problems.append((f"passes '{param}' by position, but it must now be passed by name", severity))
+        elif kind == "positional_only_now":
+            if by_name:
+                problems.append((f"passes '{param}' by name, but it can no longer be", severity))
+        elif kind == "now_required":
+            new_position = check.get("new_position")
+            filled = by_name or (isinstance(new_position, int) and call.positional > new_position)
+            if not filled and not call.unpacked:
+                problems.append((f"does not pass '{param}', which is now required", severity))
+        elif kind == "default_changed":
+            if not passed and not call.unpacked:
+                problems.append(
+                    (
+                        f"relies on the default of '{param}', which changed from "
+                        f"{check.get('old_default')} to {check.get('new_default')}",
+                        severity,
+                    )
+                )
+        else:
+            problems.append((f"the way '{param}' is passed changed", severity))
+    return problems
