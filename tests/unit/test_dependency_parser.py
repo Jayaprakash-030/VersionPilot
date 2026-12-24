@@ -10,7 +10,12 @@ from app.core.dependency_parser import (
     parse_pyproject_text,
     parse_requirements_specs,
     parse_requirements_text,
+    normalize_package_name,
+    lower_bound_of,
+    _merge_dependency_specs,
+    _poetry_rule_to_pep440,
 )
+from app.core.models import DependencySpec
 
 
 class TestDependencyParser(unittest.TestCase):
@@ -80,7 +85,8 @@ requests = "^2.31.0"
 """
         specs = parse_pyproject_specs(text)
         self.assertEqual(specs[0].name, "requests")
-        self.assertEqual(specs[0].version, "^2.31.0")
+        self.assertEqual(specs[0].version, "2.31.0")
+        self.assertEqual(specs[0].specifier, ">=2.31.0,<3.0.0")
 
     def test_fetch_dependencies_uses_available_source_when_other_fails(self) -> None:
         def fake_fetch(_repo_url: str, path: str, timeout_seconds: int = 8) -> str:
@@ -156,3 +162,82 @@ dependencies = ["fastapi>=0.110", "requests==2.32.0"]
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestVersionRules(unittest.TestCase):
+    def test_multi_clause_rule_keeps_whole_specifier_and_lower_bound(self) -> None:
+        spec = parse_requirements_specs("urllib3>=2.0,<3\n")[0]
+        self.assertEqual((spec.name, spec.version, spec.specifier), ("urllib3", "2.0", ">=2.0,<3"))
+
+    def test_exclusion_only_rule_has_no_comparable_version(self) -> None:
+        spec = parse_requirements_specs("pkg!=1.5\n")[0]
+        self.assertIsNone(spec.version)
+        self.assertEqual(spec.specifier, "!=1.5")
+
+    def test_upper_bound_written_first_still_finds_lower_bound(self) -> None:
+        spec = parse_requirements_specs("pkg<=2,>=1\n")[0]
+        self.assertEqual(spec.version, "1")
+        self.assertEqual(spec.specifier, ">=1,<=2")
+
+    def test_extras_markers_and_comments_are_dropped(self) -> None:
+        text = "requests[socks]>=2.0 ; python_version > '3.8'\nnumpy >= 1.26 , < 2  # pinned for torch\n"
+        specs = parse_requirements_specs(text)
+        self.assertEqual(
+            [(s.name, s.version, s.specifier) for s in specs],
+            [("requests", "2.0", ">=2.0"), ("numpy", "1.26", ">=1.26,<2")],
+        )
+
+    def test_url_requirement_keeps_name_only(self) -> None:
+        spec = parse_requirements_specs("mypkg @ https://example.org/mypkg-1.0.whl\n")[0]
+        self.assertEqual((spec.name, spec.version, spec.specifier), ("mypkg", None, None))
+
+    def test_names_are_normalized(self) -> None:
+        self.assertEqual(normalize_package_name("Typing_Extensions"), "typing-extensions")
+        self.assertEqual(normalize_package_name("zope.Interface"), "zope-interface")
+        self.assertEqual(normalize_package_name("a--b__c"), "a-b-c")
+
+    def test_duplicates_in_one_file_are_merged(self) -> None:
+        specs = parse_requirements_specs("Django>=4.2\ndjango<5\nflask\nFlask==3.0\n")
+        self.assertEqual(
+            [(s.name, s.version, s.specifier) for s in specs],
+            [("django", "4.2", ">=4.2,<5"), ("flask", "3.0", "==3.0")],
+        )
+
+    def test_conflicting_pins_keep_first(self) -> None:
+        specs = parse_requirements_specs("pkg==1.0\npkg==2.0\n")
+        self.assertEqual((specs[0].version, specs[0].specifier), ("1.0", "==1.0"))
+
+    def test_merge_across_files_normalizes_and_joins(self) -> None:
+        merged = _merge_dependency_specs(
+            [
+                [DependencySpec("Pydantic", "1.10", ">=1.10")],
+                [DependencySpec("pydantic", None, "<2")],
+            ]
+        )
+        self.assertEqual(merged, [DependencySpec("pydantic", "1.10", ">=1.10,<2")])
+
+    def test_lower_bound_of(self) -> None:
+        self.assertEqual(lower_bound_of(">=1.2,<2"), "1.2")
+        self.assertEqual(lower_bound_of("==2.*"), "2")
+        self.assertIsNone(lower_bound_of("<3"))
+        self.assertIsNone(lower_bound_of("not a rule"))
+        self.assertIsNone(lower_bound_of(None))
+
+    def test_poetry_rules_translate_to_pep440(self) -> None:
+        self.assertEqual(_poetry_rule_to_pep440("^1.2.3"), ">=1.2.3,<2.0.0")
+        self.assertEqual(_poetry_rule_to_pep440("^0.2.3"), ">=0.2.3,<0.3.0")
+        self.assertEqual(_poetry_rule_to_pep440("~1.2"), ">=1.2,<1.3")
+        self.assertEqual(_poetry_rule_to_pep440("1.0"), "==1.0")
+        self.assertEqual(_poetry_rule_to_pep440("*"), "")
+        self.assertEqual(_poetry_rule_to_pep440(">=1,<2"), ">=1,<2")
+
+    def test_pyproject_merges_main_and_optional_groups(self) -> None:
+        text = """
+[project]
+dependencies = ["httpx>=0.24"]
+
+[project.optional-dependencies]
+dev = ["HTTPX<1"]
+"""
+        specs = parse_pyproject_specs(text)
+        self.assertEqual([(s.name, s.specifier) for s in specs], [("httpx", ">=0.24,<1")])

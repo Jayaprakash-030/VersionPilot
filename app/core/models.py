@@ -54,14 +54,19 @@ class DependencySpec:
     """One dependency as written in a requirements or pyproject file.
 
     Attributes:
-        name: Package name, for example "requests".
-        version: The version text after the first operator, for example
-            "2.31.0" from "requests==2.31.0". For ranges such as ">=2.0" it is
-            the bound ("2.0"), not an installed version. None when no version
-            was given.
+        name: Package name, normalized the way PyPI does it (PEP 503):
+            lower case, with runs of "-", "_" and "." turned into one "-".
+            "Typing_Extensions" becomes "typing-extensions".
+        version: One version to compare against PyPI: the pin for
+            "requests==2.31.0" ("2.31.0"), or the lowest version a range
+            allows, so ">=2.0,<3" gives "2.0". It is not an installed version.
+            None when nothing is given or the rule has no lower bound ("<3").
+        specifier: The full version rule, cleaned up, for example
+            ">=2.0,<3" or "!=1.5". None when no rule was given.
     """
     name: str
     version: str | None = None
+    specifier: str | None = None
 
 
 @dataclass(frozen=True)
