@@ -180,6 +180,8 @@ Release notes are written by people and often leave things out. So VersionPilot 
 - **What it finds:** functions, classes and other names that were removed; names that look renamed (a similar new name in the same place) or moved (no longer importable from the old place, with where they are now); and changed arguments (removed, moved, newly required, now keyword-only, or a changed default).
 - **Only calls that really break:** for an argument change, the code scan flags a call only when that call is affected. Removing `color` from `draw(size, color="red")` flags `draw(1, "blue")` and `draw(1, color="blue")`, but not `draw(1)`. A changed default is flagged as low severity on calls that rely on it.
 - **Not flagged:** names that moved but can still be imported from the old place, private names (starting with `_`), and the test folders some packages ship.
+- **Methods called on variables:** the scan follows simple variables, so `df = pd.read_csv(path)` then `df.append(other)` is matched against `pandas.DataFrame.append`. It works out a variable's class from a class being built (`pd.DataFrame(...)`), from the package's own return types (which griffe reads, for example `read_csv` returns a DataFrame), from `y = x` and `y = x.method()`, and from annotations such as `def f(df: pd.DataFrame)`. This works for release-note rules too.
+- **Confirmed or possible:** every finding is marked `confirmed` (an imported name, or a variable whose class is known) or `possible`. A finding is `possible` when the object's class couldn't be worked out but the method name matches one that was removed, as in `rows = load_rows(); rows.iteritems()`. That only happens for distinctive names: at least 6 characters and not a name that built-in types use (`append`, `get`, `copy`, `items` and so on) or that many libraries use (`head`, `merge`, `apply` and similar), and only when the file imports the package. It's also `possible` when a value can be one of several classes and more than one of them has that name. Reports list possible findings separately (`possible_findings`), and migration plans only use confirmed ones. In the MCP server, `check_upgrade` puts possible lines in `evidence.possible_breakages`, with the code around them, for your coding agent's AI to confirm by reading the code.
 - **Where findings come from:** every finding says its `source`: `changelog` (the LLM read it in the release notes), `api_diff` (the code comparison found it) or `changelog+api_diff` (both). When both name the same thing, the release notes' replacement and note are kept. Agent-mode reports show the source on each key finding and count findings by source under `data_quality`.
 - **Where it runs:** agent mode compares each dependency's current and latest version (up to 20 packages a run). Basic mode does it for a local folder with `--api-diff`. In the MCP server, `check_upgrade` returns the result in `api_diff` and the lines it breaks in `api_diff_breakages`, and `get_breaking_changes` returns it in `api_diff`.
 
@@ -193,7 +195,7 @@ Limits:
 
 - Compiled modules (`.so`/`.pyd`) with no type stubs can't be read without running them, so the result is `partial` and names them. Setting `VERSIONPILOT_API_DIFF_INSPECT=1` lets griffe import them to read them. That runs the package's own code, so it happens in a separate process per version with a time limit, and it's off by default.
 - Names a package creates at runtime (for example through a module-level `__getattr__`, or imports inside `if` blocks) aren't visible to the comparison.
-- The code scan matches names reached through imports, such as `pd.DataFrame.append` or `from numpy import asfarray`. A method called on a variable, such as `df.append(...)`, isn't matched yet, for release-note rules or for this one.
+- Variables are only followed in simple cases. A value passed into a function with no annotation, an attribute of another object, or a loop variable has an unknown class, so a removed method on it is only reported as `possible`, and only when its name is distinctive. Some packages hide return types in compiled code (numpy's `np.array` among them), so their results are also unknown.
 
 Set `VERSIONPILOT_API_DIFF=0` to turn the comparison off.
 
@@ -298,6 +300,7 @@ app/
 │   ├── deprecated_api_scanner.py  AST scanner for deprecated symbols and broken calls
 │   ├── api_diff.py                compares a package's old and new versions with griffe
 │   ├── _api_diff_worker.py        runs griffe in its own process with a time limit
+│   ├── variable_tracking.py       follows simple variables so df.append(...) can be matched
 │   ├── changelog_analyzer.py      regex parser for breaking changes
 │   ├── release_notes_fetcher.py   release notes for every version in an upgrade range
 │   └── migration_planner.py       ordered migration steps from findings
@@ -446,7 +449,7 @@ All LLM steps have deterministic fallbacks, so agent mode still finishes when no
 - An unpinned dependency (or a rule with no lower bound, such as `<3`) has no starting version, so only the latest release's notes are read.
 - Very long ranges are trimmed to about 30,000 characters of notes; the trimmed releases are listed in `versions_truncated`.
 - Auto-clone uses `--depth=1` (sufficient for AST scanning, no full git history).
-- Deprecated API scanning does not resolve symbols introduced only through wildcard imports such as `from package import *`, or methods called on variables (`df.append(...)`).
+- Deprecated API scanning does not resolve symbols introduced only through wildcard imports such as `from package import *`. Methods on variables are followed only in simple cases (see [Comparing old and new code](#comparing-old-and-new-code)).
 - The old-vs-new code comparison can't see inside compiled modules without type stubs (unless `VERSIONPILOT_API_DIFF_INSPECT=1`), or names a package creates at runtime.
 - GitHub releases are read up to 10 pages (1,000 releases); older ones come from changelog files or PyPI when those have them.
 - A local folder runs in basic mode only; agent mode needs a GitHub URL.
