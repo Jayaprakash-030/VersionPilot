@@ -29,10 +29,14 @@ SITE_FIELDS = {
     "before_lines": list,
     "old_api": str,
     "new_api": str,
+    "change_type": str,
+    "in_scope": bool,
     "excerpt_before": str,
     "is_test": bool,
 }
 CHANGE_KINDS = {"removal", "deprecation", "behavior_change"}
+IN_SCOPE_TYPES = {"removed_api", "renamed_api", "signature_change", "deprecated_api"}
+OUT_OF_SCOPE_TYPES = {"behavior_change", "unrelated_cleanup", "other"}
 PROJECT_SIZES = {"small", "medium", "large"}
 SHA = re.compile(r"^[0-9a-f]{40}$")
 REPO_URL = re.compile(r"^https://github\.com/[\w.-]+/[\w.-]+$")
@@ -79,7 +83,8 @@ def test_case_schema(case):
 @pytest.mark.parametrize("case", CASES, ids=[c["id"] for c in CASES])
 def test_ground_truth_sites(case):
     for site in case["ground_truth"]:
-        assert set(SITE_FIELDS) <= set(site) <= set(SITE_FIELDS) | {"after_lines"}
+        assert set(SITE_FIELDS) | {"scope_reason"} <= set(site)
+        assert set(site) <= set(SITE_FIELDS) | {"scope_reason", "after_lines"}
         for field, kind in SITE_FIELDS.items():
             assert isinstance(site[field], kind), field
         assert site["file"].endswith(".py") and not site["file"].startswith("/")
@@ -90,3 +95,9 @@ def test_ground_truth_sites(case):
             assert len(after) == 2 and 1 <= after[0] <= after[1]
         assert site["old_api"] and site["new_api"]
         assert 0 < len(site["excerpt_before"]) <= 160
+        assert site["change_type"] in IN_SCOPE_TYPES | OUT_OF_SCOPE_TYPES
+        assert site["in_scope"] == (site["change_type"] in IN_SCOPE_TYPES)
+        if site["in_scope"]:
+            assert site["scope_reason"] is None
+        else:
+            assert isinstance(site["scope_reason"], str) and site["scope_reason"].strip()
