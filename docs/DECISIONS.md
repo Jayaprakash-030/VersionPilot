@@ -1,6 +1,6 @@
 # Design decisions
 
-The main choices behind VersionPilot: what was decided, why, and what it rules out. Check here before undoing something that looks odd. When a choice changes, edit its entry instead of adding a second one. [HOW_IT_WORKS.md](HOW_IT_WORKS.md) explains how each part behaves.
+The main choices behind VersionPilot: what was decided, why, and what it rules out. Check here before undoing something that looks odd. When a choice changes, edit its entry instead of adding a second one. [HOW_IT_WORKS.md](HOW_IT_WORKS.md) and the pages in [internals/](internals/) explain how each part behaves.
 
 ## Finding what breaks
 
@@ -67,7 +67,7 @@ The main choices behind VersionPilot: what was decided, why, and what it rules o
 - **Rules out:** bringing back a planning step unless something downstream acts on it.
 
 ### Retry only what can change
-- **Decision:** recovery goes back to collecting evidence, and only when a lookup failed on a passing network problem, at most twice.
+- **Decision:** recovery goes back to collecting evidence, only when the critic rejected the run and a lookup failed on a passing network problem, and at most twice.
 - **Why:** scoring the same data again gives the same answer. A missing repository or a bad URL fails the same way every time.
 - **Rules out:** retrying because the critic disagrees with data that was collected fine.
 
@@ -77,7 +77,7 @@ The main choices behind VersionPilot: what was decided, why, and what it rules o
 - **Rules out:** needing a key for the MCP server. `VERSIONPILOT_MCP_JUDGE=server` is there for people who want VersionPilot's own LLM to judge.
 
 ### Judged findings must cite the evidence
-- **Decision:** a judged breakage must point at a line that was in the evidence and quote a release-note or comparison line that is really there. Anything else is dropped and listed.
+- **Decision:** a judged breakage that comes back to VersionPilot must point at a line that was in the evidence and quote a release-note or comparison line that is really there. Anything else is dropped and listed.
 - **Why:** it stops made-up files, lines and changes, and makes answers checkable and scorable.
 - **Rules out:** accepting a finding on the model's word.
 
