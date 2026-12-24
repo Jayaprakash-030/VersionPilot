@@ -231,7 +231,9 @@ def main() -> None:
     GITHUB_TOKEN is missing, builds the run id from the link and config
     version, and, if a report for that id already exists and ``--force`` was
     not given, prints the saved report instead of running again. Agent mode
-    runs the agent graph (run_graph), passing the config file path as its
+    first says which LLM provider and model it will use, or that it will run
+    on its built-in rules (note_llm_for_agent_mode), then runs the five-node
+    agent graph (run_graph), passing the config file path as its
     ``config_version``; if that raises an error it
     falls back to the basic pipeline and saves that report under the basic
     file name (or ``--output`` when given), so a later agent run does not

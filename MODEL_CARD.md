@@ -22,8 +22,8 @@ The current approved baseline is recorded in
 | Status | `approved` |
 | Promoted at | `2026-06-28` |
 | Scoring config | `config/scoring_v1.yaml` |
-| LLM provider | OpenAI |
-| Default model | `gpt-5.4-nano` |
+| LLM provider | OpenAI or Anthropic (`VERSIONPILOT_LLM_PROVIDER`); optional |
+| Default model | `gpt-5.4-nano` (OpenAI), `claude-haiku-5-5` (Anthropic) |
 | Evaluation report | `eval/EVAL_REPORT.md` |
 
 Promotion is checked with:
@@ -94,12 +94,20 @@ These parts are expected to be reproducible for the same input data and config:
 
 ### LLM Components
 
-These parts use the configured OpenAI model:
+These parts use the configured model (OpenAI or Anthropic) when a key is set,
+and fall back to fixed rules or templates when it isn't:
 
-- planner node: chooses analysis strategy
 - rules extractor: converts release notes into structured deprecation rules
+- migration filter: drops migration steps that don't fit the evidence
 - critic node: checks report consistency and trustworthiness
 - report node: synthesizes the final grounded report
+
+The agent graph has five nodes (evidence, scoring, critic, recovery, report);
+the earlier planner node was removed, so every run does the full check.
+
+In MCP mode, the tools return an evidence pack and the editor's own AI does
+the judging, through MCP sampling when the editor supports it. VersionPilot's
+own key is only used there when `VERSIONPILOT_MCP_JUDGE=server`.
 
 LLM outputs are constrained by schema checks, deterministic fallbacks, and
 reliability tests. LLM-generated claims should remain grounded in evidence
