@@ -10,29 +10,11 @@ from __future__ import annotations
 import json
 from typing import Optional
 
+from app import prompts
 from app.agents.llm_client import LLMClient
 
-_SYSTEM_PROMPT = """\
-You are a Python package deprecation analyst. Given release notes or a changelog for a
-Python package, extract any deprecated or removed symbols, functions, classes, or import
-paths. Return a JSON array only — no explanation.
-
-Each item must have:
-  "symbol":      the deprecated import path or attribute (e.g. "flask.ext")
-  "replacement": what to use instead (empty string if none given)
-  "severity":    "high", "medium", or "low"
-  "note":        short human-readable reason
-
-Severity rules:
-- Use "high" only when the notes say the symbol is removed, no longer
-  available, deleted, or this release introduces a breaking API removal.
-- Use "medium" when the symbol is deprecated, emits warnings, or is planned
-  for removal in a future release but is still available now.
-- Use "low" for soft discouragement without a warning, removal plan, or
-  compatibility risk.
-
-If no deprecations are found, return [].
-"""
+# The wording lives in app/prompts.py with every other prompt.
+_SYSTEM_PROMPT = prompts.RULES_EXTRACTOR_SYSTEM
 
 
 class RulesExtractor:

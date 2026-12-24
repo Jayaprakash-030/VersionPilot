@@ -13,6 +13,11 @@ Who judges is set by the VERSIONPILOT_MCP_JUDGE environment variable:
 "auto" (default: the client's model through sampling when the client offers
 it, else the calling agent), "agent" (never sample; always return the evidence
 pack) or "server" (use VersionPilot's own LLM key, the old behaviour).
+
+The wording of every instruction and prompt lives in app/prompts.py. Every
+judge answers in the breakage shape of app/breakage_schema.py, and
+parse_check_upgrade_reply drops findings that do not cite a release-note line
+from the evidence for one of the usage sites.
 """
 from __future__ import annotations
 
@@ -23,58 +28,16 @@ from typing import Any, Callable
 
 from packaging.version import InvalidVersion, Version
 
+from app import prompts
+from app.breakage_schema import validate_breakages
+
 JUDGE_ENV = "VERSIONPILOT_MCP_JUDGE"
 JUDGE_MODES = ("auto", "agent", "server")
 
 MAX_PROMPT_NOTES_CHARS = 6000
 MAX_PROMPT_SITES = 60
 MIN_BARE_NAME_LENGTH = 4
-
-CHECK_UPGRADE_INSTRUCTIONS = """\
-VersionPilot did not run an AI model on this upgrade; you decide which lines break.
-1. Read evidence.breaking_changes, evidence.deprecations and evidence.release_notes_excerpt.
-2. Go through evidence.usage_sites. Start with sites where mentioned_in_notes is true, \
-but check the others too, because release notes often name an API in other ways.
-3. A line breaks when it uses an API that was removed, renamed, or changed in signature or \
-behaviour between from_version and to_version. Use only what the evidence says; when \
-it does not settle a line, list it as "needs review" instead of guessing.
-4. For each line that breaks, note file, line, old API, replacement and the release-note \
-line you relied on, then call suggest_fix with them.
-5. If release_notes_truncated is true, the notes are empty, or evidence.versions_without_notes \
-or evidence.versions_truncated list any releases, read the changelog for those releases at \
-source_link before deciding."""
-
-CLIENT_MODEL_INSTRUCTIONS = """\
-Your client's model judged the breakages below from VersionPilot's evidence pack. \
-Check each one against evidence.release_notes_excerpt before editing, look over the \
-other usage_sites for anything it missed, and call suggest_fix for each breakage."""
-
-SERVER_LLM_INSTRUCTIONS = """\
-VersionPilot's own LLM extracted the deprecated APIs and an AST scan found the lines \
-below. Check each against the release notes, look over evidence.usage_sites for anything \
-the scan missed, and call suggest_fix for each breakage."""
-
-SUGGEST_FIX_INSTRUCTIONS = """\
-VersionPilot only rewrites a line itself when a plain name swap is clearly safe. When \
-after is null, you write the change: use context, replacement, note and the release \
-notes at source_link, keep the code's behaviour the same, and then run the project's tests."""
-
-_CHECK_UPGRADE_SYSTEM = """\
-You help a developer upgrade a Python dependency. You get release-note evidence for the \
-version range and every line where the project uses the package, with surrounding code. \
-Decide which of those lines would break or must change after the upgrade. Use only the \
-evidence given and do not invent APIs. Reply with a JSON array only, no other text. Each \
-item: {"file": str, "line": int, "old_api": str, "replacement": str ("" if unknown), \
-"reason": str (short, quote the release-note line you relied on), "confidence": \
-"high" | "medium" | "low"}. Use only file and line pairs from the usage sites. Reply [] \
-when no line breaks."""
-
-_SUGGEST_FIX_SYSTEM = """\
-You help a developer update one line of Python code that uses a deprecated or removed \
-API. Rewrite only the target line so it no longer uses the old API and keeps the same \
-behaviour. Reply with a JSON object only, no other text: {"after": str or null \
-(the new code for the target line, may span several lines), "explanation": str (one \
-sentence)}. Use null for after when the evidence is not enough to rewrite it safely."""
+MAX_DROPPED_LISTED = 10
 
 _SYMBOL_IN_BACKTICKS = re.compile(r"`([^`\n]+)`")
 _DOTTED_NAME = re.compile(r"\b([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)+)\b")
@@ -250,11 +213,29 @@ def _strip_fences(text: str) -> str:
     return text.strip()
 
 
+def evidence_note_lines(evidence: dict[str, Any]) -> list[str]:
+    """Collect every release-note line in a check_upgrade evidence pack.
+
+    These are the lines a judge may cite in release_note_line: the
+    breaking-change and deprecation lines, each line of the notes excerpt,
+    and the note lines attached to flagged usage sites.
+    """
+    lines: list[str] = []
+    lines += [str(x) for x in evidence.get("breaking_changes") or []]
+    lines += [str(x) for x in evidence.get("deprecations") or []]
+    lines += str(evidence.get("release_notes_excerpt") or "").splitlines()
+    for site in evidence.get("usage_sites") or []:
+        lines += [str(x) for x in site.get("note_lines") or []]
+    return [line for line in lines if line.strip()]
+
+
 def check_upgrade_sampling_request(result: dict[str, Any]) -> tuple[str, str] | None:
     """Build the (system prompt, user message) asking the client's model which lines break.
 
-    Returns None when there is nothing to judge: the tool failed, the
-    package is up to date, or the project never uses it.
+    The system prompt is prompts.CHECK_UPGRADE_SAMPLING_SYSTEM, which asks for
+    a JSON array in the breakage answer format. Returns None when there is
+    nothing to judge: the tool failed, the package is up to date, or the
+    project never uses it.
     """
     evidence = result.get("evidence") or {}
     sites = evidence.get("usage_sites") or []
@@ -279,15 +260,24 @@ def check_upgrade_sampling_request(result: dict[str, Any]) -> tuple[str, str] | 
         parts.append(f"{site['file']}:{site['line']} uses {', '.join(site.get('symbols', []))}")
         parts.append(site.get("context") or site.get("code") or "")
         parts.append("")
-    return _CHECK_UPGRADE_SYSTEM, "\n".join(parts).strip()
+    return prompts.CHECK_UPGRADE_SAMPLING_SYSTEM, "\n".join(parts).strip()
 
 
-def parse_check_upgrade_reply(text: str, result: dict[str, Any]) -> list[dict[str, Any]] | None:
+def parse_check_upgrade_reply(
+    text: str, result: dict[str, Any]
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]] | None:
     """Turn the client model's reply into breakages, or None when the reply is unusable.
 
-    The reply must be a JSON array. Items whose file and line are not one of
-    the usage sites sent are dropped, so the model cannot point at code it
-    never saw. An empty array is a valid answer (nothing breaks).
+    The reply must be a JSON array. Each item is checked against the
+    breakage schema (validate_breakages): it must point at one of the usage
+    sites that were sent and copy its release_note_line from the evidence,
+    so the model cannot point at code it never saw or cite a note that does
+    not exist. An empty array is a valid answer (nothing breaks).
+
+    Returns:
+        A pair: the kept breakages as dicts (the schema fields plus
+        source_link and judged_by "client_model"), and the dropped items as
+        {"file", "line", "why"} dicts. None when the reply is not a JSON array.
     """
     body = _strip_fences(text or "")
     start, end = body.find("["), body.rfind("]")
@@ -300,48 +290,44 @@ def parse_check_upgrade_reply(text: str, result: dict[str, Any]) -> list[dict[st
     if not isinstance(items, list):
         return None
 
-    sites = (result.get("evidence") or {}).get("usage_sites") or []
-    known = {(s["file"], s["line"]) for s in sites}
-    breakages: list[dict[str, Any]] = []
-    seen: set[tuple[str, int]] = set()
-    for item in items:
-        if not isinstance(item, dict):
-            continue
-        try:
-            key = (str(item.get("file")), int(item.get("line")))
-        except (TypeError, ValueError):
-            continue
-        if key not in known or key in seen:
-            continue
-        seen.add(key)
-        confidence = str(item.get("confidence") or "medium").lower()
-        breakages.append(
-            {
-                "file": key[0],
-                "line": key[1],
-                "old_api": str(item.get("old_api") or ""),
-                "replacement": str(item.get("replacement") or ""),
-                "reason": str(item.get("reason") or ""),
-                "confidence": confidence if confidence in ("high", "medium", "low") else "medium",
-                "source_link": result.get("source_link"),
-                "judged_by": "client_model",
-            }
-        )
-    return breakages
+    evidence = result.get("evidence") or {}
+    known = {(s["file"], s["line"]) for s in evidence.get("usage_sites") or []}
+    kept, dropped = validate_breakages(items, evidence_note_lines(evidence), known)
+    breakages = [
+        {**b.to_dict(), "source_link": result.get("source_link"), "judged_by": "client_model"}
+        for b in kept
+    ]
+    return breakages, dropped
 
 
 def apply_check_upgrade_judgment(
-    result: dict[str, Any], breakages: list[dict[str, Any]]
+    result: dict[str, Any],
+    breakages: list[dict[str, Any]],
+    dropped: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    """Put the client model's breakages into a check_upgrade result and say who judged them."""
+    """Put the client model's breakages into a check_upgrade result and say who judged them.
+
+    Dropped findings are listed in client_model_dropped (up to
+    MAX_DROPPED_LISTED) with their count. When the model named breakages but
+    every one was dropped, the result stays with the calling agent to judge
+    (judged_by "calling_agent"), because an empty list would wrongly read as
+    "nothing breaks".
+    """
+    dropped = list(dropped or [])
+    if dropped:
+        result["client_model_dropped"] = dropped[:MAX_DROPPED_LISTED]
+        result["client_model_dropped_count"] = len(dropped)
+    if dropped and not breakages:
+        result["next_step"] = prompts.NEXT_STEPS["client_model_all_dropped"]
+        return result
     result["breakages"] = breakages
     result["breakage_count"] = len(breakages)
     result["judged_by"] = "client_model"
-    result["instructions"] = CLIENT_MODEL_INSTRUCTIONS
+    result["instructions"] = prompts.CLIENT_MODEL_INSTRUCTIONS
     result["next_step"] = (
-        "Call suggest_fix on each breakage to get a before/after line."
+        prompts.NEXT_STEPS["fix_each_breakage"]
         if breakages
-        else "The client's model found no breaking lines. Still skim evidence.breaking_changes."
+        else prompts.NEXT_STEPS["client_model_found_none"]
     )
     return result
 
@@ -349,8 +335,9 @@ def apply_check_upgrade_judgment(
 def suggest_fix_sampling_request(result: dict[str, Any]) -> tuple[str, str] | None:
     """Build the (system prompt, user message) asking the client's model to rewrite one line.
 
-    Returns None when no help is needed: the tool failed, VersionPilot
-    already made a safe rewrite, or there is no old API to replace.
+    The system prompt is prompts.SUGGEST_FIX_SAMPLING_SYSTEM. Returns None
+    when no help is needed: the tool failed, VersionPilot already made a safe
+    rewrite, or there is no old API to replace.
     """
     if result.get("status") != "ok" or result.get("after") or not result.get("old_api"):
         return None
@@ -363,7 +350,7 @@ def suggest_fix_sampling_request(result: dict[str, Any]) -> tuple[str, str] | No
         "Code around the target line:",
         result.get("context") or result.get("before") or "",
     ]
-    return _SUGGEST_FIX_SYSTEM, "\n".join(parts).strip()
+    return prompts.SUGGEST_FIX_SAMPLING_SYSTEM, "\n".join(parts).strip()
 
 
 def parse_suggest_fix_reply(text: str) -> dict[str, Any] | None:
@@ -389,8 +376,6 @@ def apply_suggest_fix_judgment(result: dict[str, Any], suggestion: dict[str, Any
     result["client_model_suggestion"] = suggestion
     if suggestion.get("after"):
         result["judged_by"] = "client_model"
-        result["next_step"] = (
-            "Your client's model wrote client_model_suggestion.after. Check it against the "
-            "release notes, apply it, and run the tests."
-        )
+        result["next_step"] = prompts.NEXT_STEPS["client_model_wrote_fix"]
     return result
+

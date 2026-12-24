@@ -352,7 +352,10 @@ def test_check_upgrade_server_mode_uses_own_llm(sample_project, offline, monkeyp
     first = result["breakages"][0]
     assert first["old_api"] == "oldlib.helpers.parse_date"
     assert first["replacement"] == "oldlib.dates.parse"
-    assert first["confidence"] == "ast_scan"
+    assert first["confidence"] == "high"
+    assert first["method"] == "ast_scan"
+    assert first["severity"] == "high"
+    assert first["release_note_line"].startswith("- Removed `oldlib.helpers.parse_date`")
     assert result["evidence"]["usage_site_count"] == 3
 
 

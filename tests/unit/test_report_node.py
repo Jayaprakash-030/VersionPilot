@@ -6,6 +6,7 @@ from unittest.mock import MagicMock, patch
 
 from app.agents.report_node import _template_report, report_node
 from app.agents.state import create_initial_state
+from app.prompts import PROMPTS_VERSION
 
 _REQUIRED_KEYS = {"summary", "health_score", "risk_level", "key_findings",
                   "migration_recommendations", "upstream_breaking_change_hints", "data_quality"}
@@ -218,6 +219,7 @@ class TestReportNodeFallback:
         state = _state(health_score=60.0, risk_level="medium")
         result = report_node(state)
         assert _REQUIRED_KEYS.issubset(result["final_report"].keys())
+        assert result["final_report"]["prompts_version"] == PROMPTS_VERSION
 
     @patch("app.agents.report_node.LLMClient.is_available", return_value=False)
     def test_fallback_trace_records_fallback(self, _mock):

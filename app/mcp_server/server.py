@@ -5,65 +5,35 @@ Code and Cursor call outside tools. This file registers the five checks from
 tools.py, plus one prompt, and serves them over stdio (talking through standard
 input and output). check_upgrade and suggest_fix are registered in their
 sampling.py versions, which can ask the client's own model to judge; no
-VersionPilot AI key is needed. Start it with ``versionpilot-mcp`` or ``python -m app.mcp_server``;
+VersionPilot AI key is needed. The server instructions, tool titles and
+descriptions and the prompt text come from app/prompts.py. Start it with ``versionpilot-mcp`` or ``python -m app.mcp_server``;
 it needs the optional extra ``pip install "versionpilot[mcp]"``. Entry points: build_server, main.
 """
 from __future__ import annotations
 
 from typing import Any
 
+from app import prompts
+
 from . import tools
 
 SERVER_NAME = "versionpilot"
 
-INSTRUCTIONS = (
-    "VersionPilot tells you what will break before you upgrade a Python dependency. "
-    "All tools are read-only: they never edit files or install packages. "
-    "VersionPilot gathers the evidence (release notes, breaking changes, every line "
-    "that uses the package) and you judge which lines break, unless a tool says the "
-    "client's model already did. Typical flow: scan_project to find upgrades waiting, "
-    "check_upgrade for the package you plan to move, suggest_fix for each line that "
-    "breaks, then make the edits and run the tests yourself."
-)
+INSTRUCTIONS = prompts.MCP_SERVER_INSTRUCTIONS
+
+# The tools the server offers, in order. Their titles and descriptions come
+# from prompts.MCP_TOOL_DESCRIPTIONS.
+TOOL_FUNCTIONS: list[Any] = [
+    tools.check_upgrade,
+    tools.scan_project,
+    tools.get_breaking_changes,
+    tools.suggest_fix,
+    tools.health_report,
+]
 
 # (tool function, title, description)
 TOOL_SPECS: list[tuple[Any, str, str]] = [
-    (
-        tools.check_upgrade,
-        "Check an upgrade",
-        "Before upgrading a dependency, gather the evidence on which lines would break: "
-        "breaking changes and deprecations from the release notes for the version range, "
-        "the API names they mention, and every line that imports or uses the package with "
-        "the code around it, plus scores and instructions for judging. breakages is filled "
-        "in when the client's model judged them; otherwise you judge from the evidence. "
-        "target_version defaults to the latest release.",
-    ),
-    (
-        tools.scan_project,
-        "Scan a project for upgrades waiting",
-        "List the project's dependencies that are a major version behind (or minor too, "
-        "with include_minor), ranked by how many project files import them.",
-    ),
-    (
-        tools.get_breaking_changes,
-        "Get breaking changes between versions",
-        "Breaking changes and deprecations listed in a PyPI package's release notes "
-        "between from_version and to_version (default: latest). Does not need a project.",
-    ),
-    (
-        tools.suggest_fix,
-        "Suggest a fix for one breakage",
-        "Given one breaking line, return the current line, the code around it and a "
-        "replacement line when a plain name swap is safe. Reads the file but never edits "
-        "it; when after is null, write the change yourself from context (or use "
-        "client_model_suggestion when present).",
-    ),
-    (
-        tools.health_report,
-        "Dependency health report",
-        "Health of a local project's dependencies: each package's declared, latest and "
-        "gap (major/minor/patch), known vulnerabilities from OSV, and summary scores.",
-    ),
+    (function, *prompts.MCP_TOOL_DESCRIPTIONS[function.__name__]) for function in TOOL_FUNCTIONS
 ]
 
 
@@ -110,10 +80,7 @@ def build_server() -> Any:
 
     @server.prompt(
         name="upgrade_plan",
-        description=(
-            "Walk through upgrading one dependency: VersionPilot gathers the evidence "
-            "and you judge which lines break."
-        ),
+        description=prompts.UPGRADE_PLAN_DESCRIPTION,
     )
     def upgrade_plan(project_path: str, package: str, target_version: str = "") -> str:
         return tools.upgrade_plan_prompt(project_path, package, target_version)
