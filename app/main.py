@@ -1,3 +1,14 @@
+"""The command-line entry point for VersionPilot: reads the arguments, runs a check and saves the report.
+
+CLI means command-line interface, the commands typed in a terminal. A local
+folder goes to local_scan.analyze_local_project; a GitHub link runs either
+the basic pipeline (core/pipeline.run_pipeline) or the agent pipeline
+(agents/graph.run_graph, built with LangGraph, a library that wires AI agent
+steps into a graph). Each run saves a JSON report under artifacts/.
+Settings from a .env file are loaded when this file is imported. Main entry
+point: main.
+"""
+
 from __future__ import annotations
 
 import argparse
@@ -22,7 +33,18 @@ DEFAULT_CONFIG_ARG = "config/scoring_v1.yaml"
 
 
 def parse_args() -> argparse.Namespace:
-    """Parse VersionPilot CLI arguments for basic or agent mode runs."""
+    """Read the command-line arguments.
+
+    The arguments are: the target (a GitHub link or a local folder, default
+    the current folder), ``--mode`` (basic or agent), ``--config`` (scoring
+    config file), ``--repo-path`` (a local copy for code scans in agent
+    mode), ``--notes-file``, ``--output``, ``--force``, ``--json`` and
+    ``--debug``. Note that ``--notes-file`` is read here but not used
+    anywhere else in this file.
+
+    Returns:
+        The parsed arguments; the target is stored as ``repo_url``.
+    """
     parser = argparse.ArgumentParser(
         description="Deterministic AI Health Inspector (Step 1 scaffold)"
     )
@@ -78,7 +100,20 @@ def parse_args() -> argparse.Namespace:
 
 
 def resolve_output_path(run_id: str, output_arg: str, mode: str = "basic") -> Path:
-    """Resolve the JSON artifact path, defaulting under artifacts/ by run id."""
+    """Decide where to save the JSON report and make sure its folder exists.
+
+    Uses ``--output`` when given. Otherwise saves to
+    artifacts/<run_id>.json, with "-agent" or "-local" added to the name for
+    those modes.
+
+    Args:
+        run_id: The run's short id, used as the file name.
+        output_arg: The ``--output`` value, or "" for the default.
+        mode: "basic", "agent" or "local".
+
+    Returns:
+        The path to write the report to.
+    """
     if output_arg:
         output_path = Path(output_arg)
         output_path.parent.mkdir(parents=True, exist_ok=True)
@@ -91,7 +126,21 @@ def resolve_output_path(run_id: str, output_arg: str, mode: str = "basic") -> Pa
 
 
 def run_local(args: argparse.Namespace) -> int:
-    """Analyze a local project folder (basic mode only) and write the report."""
+    """Check a local project folder, save the report and print a short summary.
+
+    Only basic mode works here; agent mode prints a message and stops. If
+    the default config path does not exist (for example when run inside
+    another project), the config bundled with VersionPilot is used. Unlike
+    GitHub runs, a local run always recomputes and overwrites its report.
+    Calls local_scan.analyze_local_project.
+
+    Args:
+        args: The parsed command-line arguments.
+
+    Returns:
+        The exit code: 0 on success, 1 if no dependency file or config could
+        be read, 2 if agent mode was asked for.
+    """
     if args.mode == "agent":
         print(
             "[VersionPilot] agent mode needs a GitHub URL for now. Run without "
@@ -144,7 +193,7 @@ GITHUB_TOKEN_WARNING = (
 
 
 def warn_if_no_github_token() -> bool:
-    """Print a warning to stderr when GITHUB_TOKEN is missing; return True if warned."""
+    """Warn on the error output when GITHUB_TOKEN is not set, since GitHub then allows only 60 requests an hour; return True if it warned."""
     if os.environ.get("GITHUB_TOKEN"):
         return False
     print(GITHUB_TOKEN_WARNING, file=sys.stderr)
@@ -152,7 +201,20 @@ def warn_if_no_github_token() -> bool:
 
 
 def main() -> None:
-    """CLI entry point: run basic or agent analysis and write the report."""
+    """Run VersionPilot from the command line: pick the kind of check, run it, save and print the result.
+
+    Flow: a local folder goes to run_local. For a GitHub link, it warns if
+    GITHUB_TOKEN is missing, builds the run id from the link and config
+    version, and, if a report for that id already exists and ``--force`` was
+    not given, prints the saved report instead of running again. Agent mode
+    runs the agent graph (run_graph), passing the config file path as its
+    ``config_version``; if that raises an error it
+    falls back to the basic pipeline, and the basic report is then saved
+    under the "-agent" file name. Basic mode runs run_pipeline. The report is
+    written as JSON and either printed in full (``--json``) or summarized as
+    health score and risk level. It calls sys.exit with an error code only
+    when a local run fails; errors in the basic pipeline are not caught.
+    """
     args = parse_args()
     if not is_remote_target(args.repo_url):
         exit_code = run_local(args)

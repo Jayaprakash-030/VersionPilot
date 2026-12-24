@@ -1,14 +1,14 @@
-"""Analyze a project folder on the local machine.
+"""Check the dependencies of a project folder on this computer, without needing GitHub.
 
-``analyze_local_project`` is the read-only entry point for checking a local
-folder. It reads requirements.txt / pyproject.toml files, looks up each
-dependency's latest release on PyPI and known vulnerabilities on OSV, and
-returns a plain dict. It never writes to, creates or deletes anything in the
-scanned folder.
-
-GitHub activity (commits, releases, issues) does not apply to a local folder,
-so the health score here uses only the dependency and security weights from
-the scoring config, rescaled to sum to 1.
+It reads requirements.txt and pyproject.toml files, looks up each
+dependency's latest release on PyPI (the Python Package Index) and known
+vulnerabilities on OSV (Open Source Vulnerabilities, a public database of
+security problems), and returns a plain dict report. It only reads; it never
+writes to, creates or deletes anything in the scanned folder. GitHub activity
+does not apply to a local folder, so the health score uses only the
+dependency and security weights from the scoring config, rescaled to sum to 1.
+Used by the CLI (main.run_local) and the MCP server. Main entry points:
+analyze_local_project and is_remote_target.
 """
 
 from __future__ import annotations
@@ -51,11 +51,12 @@ __all__ = [
 ]
 
 def _default_config_path() -> Path:
-    """Find the bundled scoring config, resolved from this file, not the cwd.
+    """Find the scoring config file that ships with VersionPilot, located from this file rather than the current folder.
 
-    Looks for the copy that a pip install ships inside the package
+    Looks for the copy that a pip install puts inside the package
     (app/_config/), then app/config/, then the repository's top-level
-    config/ folder.
+    config/ folder. If none exists, it still returns the last path, and
+    loading it fails later.
     """
     package_dir = Path(__file__).resolve().parent
     candidates = (
@@ -81,13 +82,13 @@ _LOCAL_STEP_WEIGHTS = {
 
 
 def is_remote_target(target: str) -> bool:
-    """Return True when a CLI target is a remote repository URL, not a folder."""
+    """Return True when a CLI (command-line interface) target is a remote repository link (http, https, git@ or github.com/), not a local folder."""
     lowered = target.strip().lower()
     return lowered.startswith(("http://", "https://", "git@", "github.com/"))
 
 
 def _build_local_run_id(project_path: str, config_version: str) -> str:
-    """Build a short deterministic run id for a local folder and config version."""
+    """Make a 16-character run id from the folder path and config version; the same inputs always give the same id."""
     payload = f"local:{project_path}|{config_version}".encode("utf-8")
     return hashlib.sha256(payload).hexdigest()[:16]
 
@@ -95,7 +96,15 @@ def _build_local_run_id(project_path: str, config_version: str) -> str:
 def _local_health_score(
     dependency_score: float, security_score: float, weights: dict[str, float]
 ) -> float:
-    """Weight dependency and security scores, leaving out GitHub activity."""
+    """Combine the dependency and security scores into one health score, leaving out GitHub activity.
+
+    Each score is multiplied by its weight from the config, and the result
+    is divided by the sum of the two weights, so they act as if they add up
+    to 1. Rounded to 2 decimals.
+
+    Raises:
+        ValueError: If both weights are zero or missing.
+    """
     dep_weight = weights.get("dependency", 0.0)
     sec_weight = weights.get("security", 0.0)
     total = dep_weight + sec_weight
@@ -113,12 +122,36 @@ def analyze_local_project(
     check_vulnerabilities: bool = True,
     timeout_seconds: int = 8,
 ) -> dict[str, Any]:
-    """Analyze the dependencies of a local project folder. Read-only.
+    """Check the dependencies of a local project folder and return a report. Read-only.
 
-    Raises ``ProjectPathError`` if ``path`` is missing or not a folder, and
-    ``NoDependencyFilesError`` if it has no requirements.txt or pyproject.toml.
+    Flow: find the folder and load the scoring config; read the dependency
+    files; check each dependency's latest version on PyPI; look up known
+    vulnerabilities on OSV; then compute the dependency, security and health
+    scores, the risk level, and how complete and trustworthy the data is.
     Network failures (PyPI, OSV) do not raise: they are listed in
-    ``failed_steps`` / ``failed_reasons`` and lower ``confidence_score``.
+    ``failed_steps`` and ``failed_reasons`` and lower ``confidence_score``.
+    The freshness step also counts as failed when every pinned dependency's
+    PyPI lookup failed. Checks turned off by the flags are listed in
+    ``skipped_steps`` and also lower completeness and confidence.
+
+    Args:
+        path: The project folder to check (default: the current folder).
+        config_path: The scoring config file; the bundled one if None.
+        check_freshness: Whether to ask PyPI for latest versions.
+        check_vulnerabilities: Whether to ask OSV for known vulnerabilities.
+        timeout_seconds: How long to wait on each network request.
+
+    Returns:
+        A dict with the run id, folder, scores (activity_score is None), risk
+        level, dependency files found and any that could not be read, one row
+        per dependency (version, latest version, gap level, outdated flag),
+        dependency and security counts, failed and skipped steps, and data
+        completeness and confidence.
+
+    Raises:
+        ProjectPathError: If ``path`` is missing or not a folder.
+        NoDependencyFilesError: If it has no requirements.txt or pyproject.toml.
+        DependencyParserError: If no dependency file could be read.
     """
     root = resolve_project_path(path)
     config = load_scoring_config(str(config_path or DEFAULT_CONFIG_PATH))

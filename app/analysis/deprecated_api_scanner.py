@@ -1,3 +1,16 @@
+"""Scan a project's Python code for uses of deprecated library APIs (functions, classes or modules a library plans to remove).
+
+It works on the AST (abstract syntax tree, Python's parsed view of source
+code), so it reads code structure without running it. Which names count as
+deprecated comes from a rules dict, usually extracted from release notes by
+an LLM (large language model, the AI model) earlier in the agent pipeline.
+Called from the tool registry (scan_deprecated_apis) and the MCP server
+(Model Context Protocol, a standard way for AI assistants to call tools);
+its findings feed
+migration_planner.py. Main entry points: DeprecatedAPIScanner.scan_repository_path
+and scan_python_source.
+"""
+
 from __future__ import annotations
 
 import ast
@@ -8,7 +21,17 @@ from typing import Any, Dict, Iterable, List
 
 @dataclass(frozen=True)
 class DeprecatedAPIFinding:
-    """A single deprecated API usage finding in scanned source."""
+    """One place in the code that uses a deprecated API.
+
+    Attributes:
+        package: The library the rule belongs to, such as "pandas".
+        symbol: The deprecated dotted name from the rules, such as "pandas.DataFrame.append".
+        file_path: The file where the use was found ("<memory>" for text scans).
+        line: The line number of the use.
+        replacement: What to use instead, from the rule (may be empty).
+        severity: How serious the rule says it is; "medium" when not given.
+        note: Any extra explanation from the rule (may be empty).
+    """
     package: str
     symbol: str
     file_path: str
@@ -18,23 +41,38 @@ class DeprecatedAPIFinding:
     note: str
 
     def to_dict(self) -> Dict[str, Any]:
-        """Serialize this finding to a plain dictionary."""
+        """Turn this finding into a plain dictionary so it can be saved as JSON."""
         return asdict(self)
 
 
 class DeprecatedAPIScannerError(Exception):
-    """Raised when deprecation rules or source scanning fails."""
+    """Raised when the folder to scan is not a valid directory or a file cannot be read."""
     pass
 
 
 class DeprecatedAPIScanner:
-    """AST scanner that finds deprecated API usages from configured rules."""
+    """Find deprecated API uses in Python code by matching imports and dotted names against a set of rules.
+
+    The rules dict looks like
+    ``{"package": {"deprecated_symbols": {"pkg.old_func": {"replacement": ..., "severity": ..., "note": ...}}}}``.
+    """
     def __init__(self, rules: Dict[str, Any] | None = None) -> None:
-        """Initialize the scanner from a rules dict (empty dict = no symbols)."""
+        """Store the rules to check against; with no rules (or an empty dict) nothing is ever flagged."""
         self.rules = rules if rules is not None else {}
 
     def scan_repository_path(self, repo_path: str) -> List[DeprecatedAPIFinding]:
-        """Scan all Python files under a repository path for deprecated APIs."""
+        """Scan every .py file under a folder, including subfolders, and return all findings.
+
+        Args:
+            repo_path: Path to a local copy of the project.
+
+        Returns:
+            A list of DeprecatedAPIFinding, one per deprecated name per line.
+
+        Raises:
+            DeprecatedAPIScannerError: If the path does not exist or is not a
+                folder, or a file cannot be read.
+        """
         root = Path(repo_path)
         if not root.exists() or not root.is_dir():
             raise DeprecatedAPIScannerError(f"Invalid repository path: {repo_path}")
@@ -45,7 +83,11 @@ class DeprecatedAPIScanner:
         return findings
 
     def scan_python_file(self, file_path: str) -> List[DeprecatedAPIFinding]:
-        """Scan a single Python file path for deprecated API usages."""
+        """Read one Python file (as UTF-8) and scan its text with scan_python_source.
+
+        Raises:
+            DeprecatedAPIScannerError: If the file cannot be opened or read.
+        """
         path = Path(file_path)
         try:
             source = path.read_text(encoding="utf-8")
@@ -55,7 +97,20 @@ class DeprecatedAPIScanner:
         return self.scan_python_source(source, file_path)
 
     def scan_python_source(self, source: str, file_path: str = "<memory>") -> List[DeprecatedAPIFinding]:
-        """Scan Python source text for deprecated API usages against loaded rules."""
+        """Check Python source text against the rules and return one finding per deprecated name per line.
+
+        A used name matches a rule when it equals the deprecated name or
+        starts with it followed by a dot (so a rule for "pkg.old" also matches
+        "pkg.old.attr"). Code that does not parse (a syntax error) gives an
+        empty list instead of an error.
+
+        Args:
+            source: The Python code as text.
+            file_path: The name to record in each finding.
+
+        Returns:
+            A list of DeprecatedAPIFinding.
+        """
         try:
             tree = ast.parse(source)
         except SyntaxError:
@@ -89,7 +144,15 @@ class DeprecatedAPIScanner:
         return findings
 
     def _extract_symbol_uses(self, tree: ast.AST) -> Iterable[tuple[str, int]]:
-        """Yield imported and attribute symbol uses with their line numbers."""
+        """List every dotted name the code uses, with its line number, written with the real module name.
+
+        Three kinds of use are reported: ``import x`` gives "x";
+        ``from x import y`` gives "x.y"; and an attribute chain such as
+        ``np.foo.bar`` gives "numpy.foo.bar" when ``np`` came from a plain
+        ``import`` statement. Attribute chains whose first name was not
+        imported that way (for example a name from ``from x import y``) are
+        skipped.
+        """
         module_bindings = self._extract_module_bindings(tree)
 
         for node in ast.walk(tree):
@@ -115,7 +178,11 @@ class DeprecatedAPIScanner:
                     yield f"{normalized}{separator}{remainder}", node.lineno
 
     def _extract_module_bindings(self, tree: ast.AST) -> Dict[str, str]:
-        """Build a mapping from import aliases to their module root names."""
+        """Map each name that a plain ``import`` statement creates to the module it stands for.
+
+        ``import numpy as np`` maps "np" to "numpy", ``import os.path`` maps
+        "os" to "os". ``from ... import`` statements are not included.
+        """
         bindings: Dict[str, str] = {}
         for node in ast.walk(tree):
             if isinstance(node, ast.Import):
@@ -128,7 +195,7 @@ class DeprecatedAPIScanner:
         return bindings
 
     def _attribute_to_str(self, node: ast.Attribute) -> str | None:
-        """Convert an Attribute AST node into a dotted name string when possible."""
+        """Turn an attribute chain like ``a.b.c`` into the text "a.b.c"; return None if it does not start with a plain name (for example ``f().x``)."""
         parts: List[str] = []
         current: ast.AST | None = node
 

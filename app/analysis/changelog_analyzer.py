@@ -1,3 +1,14 @@
+"""Find breaking changes and deprecations in a library's release notes using text patterns.
+
+A changelog is a library's list of changes per release; release notes are the
+same idea, posted with each release. This file reads that text line by line
+and flags lines that mention removals, incompatible changes or deprecations.
+It runs after release_notes_fetcher.py has fetched the text, and its findings
+feed migration_planner.py. Called from the tool registry (analyze_changelog)
+and the MCP server (Model Context Protocol, a standard way for AI assistants
+to call tools). Main entry point: ChangelogAnalyzer.analyze_release_notes.
+"""
+
 from __future__ import annotations
 
 import re
@@ -7,7 +18,15 @@ from typing import Any, Dict, List
 
 @dataclass(frozen=True)
 class BreakingChangeFinding:
-    """A single breaking-change or deprecation finding from release notes."""
+    """One line from release notes that looks like a breaking change or a deprecation.
+
+    Attributes:
+        category: "breaking_change" or "deprecation".
+        text: The line itself, with any bullet marker ("-", "*", "1.") removed.
+        severity: "high" for breaking changes, "medium" for deprecations.
+        confidence: How the finding was made; always "regex_heuristic" here,
+            meaning a text pattern matched, not that the change was confirmed.
+    """
 
     category: str
     text: str
@@ -15,17 +34,20 @@ class BreakingChangeFinding:
     confidence: str = "regex_heuristic"
 
     def to_dict(self) -> Dict[str, Any]:
-        """Serialize this finding to a plain dictionary."""
+        """Turn this finding into a plain dictionary so it can be saved as JSON."""
         return asdict(self)
 
 
 class ChangelogAnalyzer:
-    """Deterministic baseline analyzer for release/changelog text.
+    """Scan release-note text for breaking changes and deprecations with regex patterns.
 
-    This is intentionally conservative: regex over-reports on headings and
-    prose, so we only keep lines that look like concrete changelog bullets.
-    Findings are labeled ``regex_heuristic`` because this is not semantic
-    understanding — callers should treat them as review hints, not proof.
+    Regex means regular expressions, small text patterns such as "the word
+    removed". The analyzer is deterministic (same input, same output; no AI
+    model involved) and deliberately cautious: patterns alone would also match
+    headings and general prose, so it keeps only lines that look like real
+    changelog bullets, or long lines with a concrete detail such as a code
+    name or version number. Findings are labeled ``regex_heuristic`` because
+    the text is not truly understood; treat them as hints to review, not proof.
     """
 
     _BREAKING_PATTERNS = [
@@ -75,7 +97,23 @@ class ChangelogAnalyzer:
         to_version: str,
         notes_text: str,
     ) -> Dict[str, Any]:
-        """Analyze release notes text and return structured breaking-change findings."""
+        """Read one package's release notes and return its breaking-change and deprecation findings.
+
+        The package name and versions are only copied into the result as
+        labels; they do not affect which lines are found.
+
+        Args:
+            package_name: The library the notes belong to.
+            from_version: The version the project uses now.
+            to_version: The version it would upgrade to.
+            notes_text: The release-note text to scan.
+
+        Returns:
+            A dict with the package and versions, ``finding_count``,
+            ``severity_counts`` (how many high, medium and low findings),
+            ``findings`` (each finding as a dict) and ``analysis_method``
+            ("regex_heuristic").
+        """
         findings = self._extract_findings(notes_text)
 
         severity_counts = {"high": 0, "medium": 0, "low": 0}
@@ -93,7 +131,15 @@ class ChangelogAnalyzer:
         }
 
     def _extract_findings(self, notes_text: str) -> List[BreakingChangeFinding]:
-        """Extract deprecation and breaking-change findings from notes line by line."""
+        """Go through the notes line by line and collect the lines that look like findings.
+
+        Each line is skipped if it is empty, a heading or section label, or
+        too short or vague (see _is_actionable_body). Repeated lines (same
+        text ignoring case and spacing) are kept once. A line that matches a
+        deprecation pattern becomes a "deprecation" (medium); otherwise one
+        that matches a breaking pattern becomes a "breaking_change" (high).
+        So a line with both "deprecated" and "removed" counts as a deprecation.
+        """
         findings: List[BreakingChangeFinding] = []
         seen: set[str] = set()
 
@@ -137,7 +183,7 @@ class ChangelogAnalyzer:
         return findings
 
     def _is_noise_line(self, line: str) -> bool:
-        """Skip markdown headings and title-only section labels."""
+        """Return True for lines to ignore: markdown headings ("## ..."), bold-only lines ("**...**") and bare section titles like "Breaking changes:"."""
         if self._MARKDOWN_HEADING.match(line):
             return True
         if self._BOLD_HEADING.match(line):
@@ -146,7 +192,13 @@ class ChangelogAnalyzer:
         return bool(self._SECTION_TITLE.match(body))
 
     def _is_actionable_body(self, body: str, *, is_bullet: bool) -> bool:
-        """Prefer concrete changelog bullets; keep non-bullets only with strong signals."""
+        """Decide whether a line has enough detail to be worth reporting.
+
+        Bullet lines are kept when the text is at least 28 characters long.
+        Other lines need at least 48 characters and a concrete detail: text
+        in backticks, a call like ``mod.func(``, a Python or PyPy mention, a
+        version number, or a web link. Bare section titles are always dropped.
+        """
         if self._SECTION_TITLE.match(body.strip("*").strip(":").strip()):
             return False
         if is_bullet:
@@ -156,5 +208,5 @@ class ChangelogAnalyzer:
         return bool(self._CONCRETE_SIGNAL.search(body))
 
     def _matches_any(self, text: str, patterns: List[re.Pattern[str]]) -> bool:
-        """Return True if any compiled regex pattern matches the text."""
+        """Return True if any of the given regex patterns is found anywhere in the text."""
         return any(pattern.search(text) for pattern in patterns)
