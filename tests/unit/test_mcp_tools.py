@@ -231,6 +231,10 @@ def test_get_breaking_changes_splits_findings(offline):
     assert result["source_link"] == "https://github.com/example/oldlib/releases"
     assert any("parse_date" in t for t in result["breaking_changes"])
     assert any("config.load" in t for t in result["deprecations"])
+    assert result["names_in_notes"] == {
+        "breaking": ["oldlib.helpers.parse_date"],
+        "deprecated": ["oldlib.config.load"],
+    }
 
 
 def test_get_breaking_changes_validates_versions(offline):
@@ -265,23 +269,72 @@ def test_get_breaking_changes_unknown_package(monkeypatch):
 # ----------------------------------------------------------------------
 
 
-def test_check_upgrade_finds_breaking_lines(sample_project, offline):
-    tools.set_rules_extractor_factory(FakeExtractor)
+class ExplodingExtractor:
+    """Fails the test if check_upgrade reaches for VersionPilot's own LLM."""
+
+    def __init__(self):
+        raise AssertionError("check_upgrade must not call an LLM outside server mode")
+
+
+def test_check_upgrade_without_key_returns_evidence_pack(sample_project, offline, monkeypatch):
+    monkeypatch.delenv("VERSIONPILOT_MCP_JUDGE", raising=False)
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-should-not-be-used")
+    tools.set_rules_extractor_factory(ExplodingExtractor)
     result = tools.check_upgrade(str(sample_project), "oldlib")
+
     assert result["status"] == "ok"
     assert result["from_version"] == "1.4.0"
     assert result["to_version"] == "2.0.0"
+    assert result["judged_by"] == "calling_agent"
+    assert result["breakages"] == []
+    assert "you decide which lines break" in result["instructions"]
+    assert "rules_status" not in result
+
+    evidence = result["evidence"]
+    assert evidence["breaking_changes"]
+    assert evidence["deprecations"]
+    assert "oldlib.helpers.parse_date" in evidence["names_in_notes"]["breaking"]
+    assert "oldlib.dates.parse" not in evidence["names_in_notes"]["breaking"]
+    assert "oldlib.config.load" in evidence["names_in_notes"]["deprecated"]
+    assert "parse_date" in evidence["release_notes_excerpt"]
+
+    sites = {(s["file"], s["line"]): s for s in evidence["usage_sites"]}
+    assert set(sites) == {("src/main.py", 1), ("src/main.py", 2), ("src/main.py", 4)}
+    flagged = sites[("src/main.py", 4)]
+    assert flagged["mentioned_in_notes"] is True
+    assert flagged["note_kind"] == "breaking"
+    assert flagged["symbols"] == ["oldlib.helpers.parse_date"]
+    assert "4 | value = oldlib.helpers.parse_date" in flagged["context"]
+    assert sites[("src/main.py", 1)]["mentioned_in_notes"] is False
+    assert evidence["usage_sites"][0]["mentioned_in_notes"] is True
+    assert evidence["flagged_site_count"] == 2
+    assert evidence["import_site_count"] == 2
+
+    scores = result["scores"]
+    assert scores["version_gap"] == "major"
+    assert scores["upgrade_risk"] == "high"
+    assert scores["usage_site_count"] == 3
+    assert "suggest_fix" in result["next_step"]
+
+
+def test_check_upgrade_server_mode_uses_own_llm(sample_project, offline, monkeypatch):
+    monkeypatch.setenv("VERSIONPILOT_MCP_JUDGE", "server")
+    tools.set_rules_extractor_factory(FakeExtractor)
+    result = tools.check_upgrade(str(sample_project), "oldlib")
+    assert result["judged_by"] == "server_llm"
+    assert result["rules_status"] == "ok"
     lines = sorted((b["file"], b["line"]) for b in result["breakages"])
     assert lines == [("src/main.py", 2), ("src/main.py", 4)]
     first = result["breakages"][0]
     assert first["old_api"] == "oldlib.helpers.parse_date"
     assert first["replacement"] == "oldlib.dates.parse"
     assert first["confidence"] == "ast_scan"
-    assert result["review_hints"]
-    assert result["import_site_count"] == 2
+    assert result["evidence"]["usage_site_count"] == 3
 
 
-def test_check_upgrade_without_llm_still_returns_hints(sample_project, offline):
+def test_check_upgrade_server_mode_without_llm_falls_back(sample_project, offline, monkeypatch):
+    monkeypatch.setenv("VERSIONPILOT_MCP_JUDGE", "server")
+
     def no_llm():
         raise ImportError("openai not installed")
 
@@ -289,9 +342,18 @@ def test_check_upgrade_without_llm_still_returns_hints(sample_project, offline):
     result = tools.check_upgrade(str(sample_project), "oldlib")
     assert result["status"] == "ok"
     assert result["rules_status"] == "unavailable"
+    assert result["judged_by"] == "calling_agent"
     assert result["breakages"] == []
-    assert result["review_hints"]
-    assert "import_sites" in result["next_step"]
+    assert result["evidence"]["usage_sites"]
+
+
+def test_check_upgrade_package_not_imported(tmp_path, offline):
+    (tmp_path / "requirements.txt").write_text("oldlib==1.4.0\n", encoding="utf-8")
+    (tmp_path / "app.py").write_text("print('hi')\n", encoding="utf-8")
+    result = tools.check_upgrade(str(tmp_path), "oldlib")
+    assert result["evidence"]["usage_sites"] == []
+    assert result["scores"]["upgrade_risk"] == "low"
+    assert "does not import" in result["next_step"]
 
 
 def test_check_upgrade_unknown_and_unpinned(sample_project, offline):
@@ -322,6 +384,22 @@ def test_check_upgrade_does_not_modify_project(sample_project, offline):
 # ----------------------------------------------------------------------
 # suggest_fix
 # ----------------------------------------------------------------------
+
+
+def test_suggest_fix_manual_returns_context_and_instructions(sample_project):
+    result = tools.suggest_fix(
+        str(sample_project),
+        "src/main.py",
+        4,
+        "oldlib.helpers.parse_date",
+        note="Removed `oldlib.helpers.parse_date`",
+    )
+    assert result["status"] == "ok"
+    assert result["after"] is None
+    assert result["judged_by"] == "calling_agent"
+    assert result["note"] == "Removed `oldlib.helpers.parse_date`"
+    assert "4 | value = oldlib.helpers.parse_date" in result["context"]
+    assert "you write the change" in result["instructions"]
 
 
 def test_suggest_fix_full_path(sample_project):
@@ -367,6 +445,8 @@ def test_upgrade_plan_prompt_mentions_tools():
     text = tools.upgrade_plan_prompt("/repo", "pydantic", "2.0")
     assert "pydantic to 2.0" in text
     assert "check_upgrade" in text and "suggest_fix" in text
+    assert "you judge which lines break" in text
+    assert "evidence.usage_sites" in text
 
 
 def test_get_breaking_changes_says_when_no_notes(monkeypatch):
