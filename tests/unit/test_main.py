@@ -34,11 +34,20 @@ class TestMainOutputPath(unittest.TestCase):
             args = parse_args()
         self.assertEqual(args.repo_path, "/tmp/sample-repo")
 
-    def test_parse_args_supports_notes_file(self) -> None:
+    def test_notes_file_option_is_gone(self) -> None:
         argv = ["prog", "https://github.com/org/repo", "--notes-file", "/tmp/release_notes.txt"]
-        with patch.object(sys, "argv", argv):
-            args = parse_args()
-        self.assertEqual(args.notes_file, "/tmp/release_notes.txt")
+        with patch.object(sys, "argv", argv), patch("sys.stderr"):
+            with self.assertRaises(SystemExit):
+                parse_args()
+
+    def test_help_text_names_versionpilot(self) -> None:
+        argv = ["prog", "--help"]
+        with patch.object(sys, "argv", argv), patch("sys.stdout") as mock_out:
+            with self.assertRaises(SystemExit):
+                parse_args()
+        printed = "".join(call.args[0] for call in mock_out.write.call_args_list)
+        self.assertIn("VersionPilot", printed)
+        self.assertNotIn("Health Inspector", printed)
 
 
 # ---------------------------------------------------------------------------
@@ -189,6 +198,28 @@ class TestMainAgentModeFallback(unittest.TestCase):
             written = json.loads(out.read_text())
             self.assertEqual(written["health_score"], 55.0)
             self.assertEqual(written["risk_level"], "high")
+
+    def test_fallback_saves_under_basic_name_not_agent_name(self):
+        import os
+        with tempfile.TemporaryDirectory() as tmpdir:
+            argv = ["prog", "https://github.com/org/repo", "--mode", "agent"]
+            mock_report = _mock_pipeline_report(health_score=55.0, risk_level="high")
+            old_cwd = os.getcwd()
+            os.chdir(tmpdir)
+            try:
+                with patch.object(sys, "argv", argv), \
+                     patch("app.main.load_scoring_config", return_value=_mock_config()), \
+                     patch("app.main.build_run_id", return_value="run123"), \
+                     patch("app.main.run_graph", side_effect=RuntimeError("graph failed")), \
+                     patch("app.main.run_pipeline", return_value=mock_report):
+                    from app.main import main
+                    main()
+            finally:
+                os.chdir(old_cwd)
+
+            artifacts = Path(tmpdir) / "artifacts"
+            self.assertTrue((artifacts / "run123.json").exists())
+            self.assertFalse((artifacts / "run123-agent.json").exists())
 
 
 if __name__ == "__main__":
