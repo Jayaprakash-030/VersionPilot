@@ -95,22 +95,24 @@ Only references and one-line excerpts are stored, never copies of the projects.
 
 - `ground_truth_complete` is `false` for 7 cases: `dispatch-pydantic2` (144 files changed, only rule-matched sites labelled), `aider-openai1` and `llm-openai1` (the client rewrite also reshapes streaming and plumbing code), `redash-sqlalchemy2`, `redash-flask3`, `featuretools-pandas2` and `webargs-marshmallow4`. For these, score only recall on the labelled sites; extra findings are not counted as false alarms.
 - Some cases fixed a deprecation before the removal shipped (for example `force_text`, `iteritems`, `contextfunction`). Their `to_version` is the release that removed the API.
-- `webargs-pytest-yield-fixture` and `mem0-pydantic2-config` are deprecations that have not been removed yet.
+- `webargs-pytest-yield-fixture` and `mem0-pydantic2-config` are deprecations that have not been removed yet. For `mem0-pydantic2-config` the range is 1.10 to 2.0, the release that deprecated class-based `Config`, since pydantic 3.0 isn't released.
 - `flask-restx-werkzeug21-get-json` and `docker-py-urllib3-2` have no in-scope sites, so they only count toward overall recall.
 - `dispatch-pydantic2` holds 168 of the 422 in-scope sites. Report in-scope recall with and without it, so one large case doesn't decide the headline.
 - `redash-flask3` labels `werkzeug.utils.safe_join`, a Werkzeug API, because the same commit moved Werkzeug to 3.1. A scan of the Flask upgrade alone may not see it.
 
 ## Running it
 
+To rerun the whole benchmark and score it:
+
 ```
 pip install -e ".[api-diff]"
-python3 eval/benchmark/run_benchmark.py --mode no_key
-python3 eval/benchmark/score_benchmark.py --mode no_key
+python3 eval/benchmark/run_benchmark.py --mode no_key && python3 eval/benchmark/score_benchmark.py --mode no_key
 ```
 
 - `--mode no_key` (default) uses no AI: the old-vs-new API comparison plus release-note hints. Findings are tagged `confirmed`, `possible` (matched by method name only) or `notes_hint`, and each is scored on its own and added together.
 - `--mode llm_rules` adds VersionPilot's AI rules extraction from the release notes, and `--mode plain_ai` is the plain coding AI baseline. Both need a key in the environment (`VERSIONPILOT_LLM_API_KEY` with `VERSIONPILOT_LLM_PROVIDER`, or `OPENAI_API_KEY` / `ANTHROPIC_API_KEY`).
-- `--cases id1 id2` runs only those cases. Checkouts go to `~/.cache/versionpilot-bench/repos` (or `--repos-dir`); they are only read, never run.
+- `--cases id1 id2` runs only those cases.
+- Reruns are cheap: shallow clones of each case (at its before-fix commit) and the downloaded package versions are kept in `~/.cache/versionpilot-bench` (set `VERSIONPILOT_BENCH_CACHE` or `--cache-dir` to move it) and reused. `--clear-cache` deletes it first. The clones are only read, never run.
 - Version labels become exact releases: the newest release in the `from_version` series and the first release in the `to_version` series (numpy `1.26` to `2.0` is 1.26.4 to 2.0.0).
 - Results go to `results/raw_<mode>.jsonl` and `results/scores_<mode>.json`, each tagged with `PROMPTS_VERSION`, the VersionPilot commit and the griffe version.
 - `results/false_alarm_review.json` lists findings checked by hand that match no labelled site but are real uses of a removed or deprecated API; the scorer doesn't count those as false alarms.
