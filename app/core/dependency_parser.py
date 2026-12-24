@@ -12,19 +12,18 @@ from __future__ import annotations
 
 import base64
 import json
-import os
 import re
 import tomllib
 from pathlib import Path
 from urllib.error import HTTPError, URLError
-from urllib.request import Request, urlopen
+from urllib.request import Request
 
 from packaging.requirements import InvalidRequirement, Requirement
 from packaging.specifiers import InvalidSpecifier, SpecifierSet
 from packaging.version import InvalidVersion, Version
 
 from .github_client import parse_repo_url
-from .http import USER_AGENT
+from .http import github_headers, open_github
 from .models import DependencySpec
 from .retry import RetryError, run_with_retry
 
@@ -44,21 +43,6 @@ MAX_MANIFEST_FILES = 20
 _NAME_SEPARATORS = re.compile(r"[-_.]+")
 # Fallback for lines PEP 508 rejects: a name, optional [extras], then the rule.
 _FALLBACK_SPLIT = re.compile(r"^(?P<name>[A-Za-z0-9][A-Za-z0-9._-]*)\s*(?:\[[^\]]*\])?\s*(?P<rule>.*)$")
-
-
-def _github_headers() -> dict[str, str]:
-    """Build the headers for GitHub API requests, adding the GITHUB_TOKEN environment variable as a login when it is set.
-
-    A token raises GitHub's rate limit and allows private repos.
-    """
-    headers = {
-        "Accept": "application/vnd.github+json",
-        "User-Agent": USER_AGENT,
-    }
-    token = os.environ.get("GITHUB_TOKEN")
-    if token:
-        headers["Authorization"] = f"Bearer {token}"
-    return headers
 
 
 def normalize_package_name(name: str) -> str:
@@ -439,12 +423,12 @@ def _fetch_file_content(repo_url: str, path: str, timeout_seconds: int = 8) -> s
 
     request = Request(
         api_url,
-        headers=_github_headers(),
+        headers=github_headers(),
     )
 
     def _operation() -> dict:
         """Send the request once and return the decoded JSON reply."""
-        with urlopen(request, timeout=timeout_seconds) as response:
+        with open_github(request, timeout=timeout_seconds) as response:
             return json.loads(response.read().decode("utf-8"))
 
     payload = run_with_retry(_operation)
@@ -470,12 +454,12 @@ def _fetch_default_branch(repo_url: str, timeout_seconds: int = 8) -> str:
 
     request = Request(
         api_url,
-        headers=_github_headers(),
+        headers=github_headers(),
     )
 
     def _operation() -> dict:
         """Send the request once and return the decoded JSON reply."""
-        with urlopen(request, timeout=timeout_seconds) as response:
+        with open_github(request, timeout=timeout_seconds) as response:
             return json.loads(response.read().decode("utf-8"))
 
     payload = run_with_retry(_operation)
@@ -508,12 +492,12 @@ def _discover_dependency_manifest_paths(
 
     request = Request(
         api_url,
-        headers=_github_headers(),
+        headers=github_headers(),
     )
 
     def _operation() -> dict:
         """Send the request once and return the decoded JSON reply."""
-        with urlopen(request, timeout=timeout_seconds) as response:
+        with open_github(request, timeout=timeout_seconds) as response:
             return json.loads(response.read().decode("utf-8"))
 
     payload = run_with_retry(_operation)

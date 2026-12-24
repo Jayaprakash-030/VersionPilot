@@ -46,7 +46,7 @@ Details: [release-notes.md](docs/internals/release-notes.md#turning-notes-into-r
 `app/analysis/api_diff.py`, `_api_diff_worker.py`
 
 - `compare_package_versions` downloads both versions from PyPI into a private cache, unpacks only the Python files, and runs griffe on them in a separate process with a time limit. Nothing is installed or run.
-- It finds removed, renamed and moved names, changed arguments and changed defaults, and leaves out changes that don't affect callers, such as a moved name that can still be imported from the old place.
+- It finds removed, renamed and moved names, changed arguments and changed defaults, and leaves out changes that don't affect callers, such as a moved name that can still be imported from the old place. Changed arguments of functions and classes written in a private file are reported under the public names they are imported by.
 - `changes_to_rules` turns changes into rules. Argument changes become `call_checks`, so only the calls they affect are flagged. `merge_rules` joins them with the release-note rules. Finished comparisons are saved and reused.
 
 Details: [version-comparison.md](docs/internals/version-comparison.md)
@@ -128,7 +128,7 @@ Don't assume these exist, and don't describe them as working:
 - Migration guides linked from the release notes.
 - Agent mode on a local folder; it needs a GitHub URL.
 - Behaviour changes where the name and arguments stay the same.
-- Changes to arguments or methods of objects defined in a package's private modules (`pkg/_impl.py`).
+- Methods removed from a class written in a private file (`pkg/_impl.py`), and any change in a second top-level package with a private name (`pytest`'s `_pytest`).
 - APIs that still exist but warn when used, unless the release notes are read by an LLM.
 - Tracing beyond LangSmith.
 - Evaluations of the prompts.
@@ -186,7 +186,7 @@ CI runs the full test suite on Python 3.12 for every pull request into `main`.
 - **Record failures, don't raise.** `ToolRegistry` methods and MCP tools return a `status`; a failed lookup lands in `failed_steps` and lowers confidence. It must never look like a clean result.
 - **`possible` is not `confirmed`.** Keep the two apart in counts, reports and migration plans.
 - **`griffe` is imported only in `_api_diff_worker.py`**, and the MCP SDK only in `server.py` and `sampling.py`. Both are optional installs.
-- **New calls to GitHub, PyPI and OSV** go through `core/retry.run_with_retry` and send `core/http.USER_AGENT`.
+- **New calls to GitHub, PyPI and OSV** go through `core/retry.run_with_retry` and send `core/http.USER_AGENT`. In `core/`, GitHub calls use `github_headers` and `open_github` from `core/http.py`, so the token reaches GitHub only.
 - A new package folder under `app/` must be added to `[tool.setuptools] packages` in `pyproject.toml`, or a pip install leaves it out.
 - Add tests with every change, in the matching `tests/unit/test_<module>.py`. They use fakes for every network and LLM call. `tests/conftest.py` turns the version comparison off; a test that needs it sets `VERSIONPILOT_API_DIFF=1` and serves fake packages.
 - `eval/*.json`, the benchmark's `scores_*.json`, `config/*` (except the two tracked files) and `artifacts/` are git-ignored. A new file there won't show up in `git status`; one that belongs in the repo needs an exception in `.gitignore`.

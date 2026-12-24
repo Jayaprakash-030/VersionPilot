@@ -14,7 +14,7 @@ Everything here is in `app/core/`, which imports nothing from the rest of `app/`
 | `github_client.py` | Stars, last push, last release and issue counts |
 | `risk_scoring.py` | Reads the scoring config, works out the weighted total and the risk label |
 | `models.py` | The frozen dataclasses passed between them, such as `DependencySpec` and `HealthReport` |
-| `retry.py`, `http.py` | Retries, and the shared User-Agent |
+| `retry.py`, `http.py` | Retries; the shared User-Agent; `github_headers` and `open_github`, which send `GITHUB_TOKEN` to `api.github.com` and drop it if a redirect goes anywhere else |
 
 `app/local_scan.py` runs the same checks on a local folder.
 
@@ -75,7 +75,6 @@ A failed step never stops the run. Its name goes in `failed_steps` and its messa
 - A failed latest-release or closed-issue lookup counts as "none" and isn't recorded.
 - OSV's batch reply normally has only vulnerability ids and no severities, so most show as `medium`. Getting the real ones would take one more request per vulnerability.
 - A range such as `>=2.0` is checked on OSV as if exactly 2.0 were installed.
-- `GITHUB_TOKEN` is sent when reading dependency files and release notes, but the activity lookup in `github_client.py` doesn't send it. That step stays on GitHub's 60-requests-an-hour limit.
 - GitHub's open-issue number includes pull requests.
 - The GitHub search doesn't skip vendored folders the way the local one does.
 
@@ -91,4 +90,4 @@ A failed step never stops the run. Its name goes in `failed_steps` and its messa
 
 New weights or cut-offs change the approved baseline, so also follow [the promotion gate](evaluation.md#the-promotion-gate).
 
-**Tests:** `test_pipeline.py`, `test_dependency_parser.py`, `test_local_project.py`, `test_local_scan.py`, `test_dependency_freshness.py`, `test_vulnerability_scanner.py`, `test_github_client.py`, `test_risk_scoring.py`, `test_config_resolution.py`, `test_retry.py`, plus `tests/behavioral/test_scoring_behavior.py` and `tests/integration/test_pipeline_integration.py`.
+**Tests:** `test_pipeline.py`, `test_dependency_parser.py`, `test_local_project.py`, `test_local_scan.py`, `test_dependency_freshness.py`, `test_vulnerability_scanner.py`, `test_github_client.py`, `test_risk_scoring.py`, `test_config_resolution.py`, `test_retry.py`, `test_http.py`, plus `tests/behavioral/test_scoring_behavior.py` and `tests/integration/test_pipeline_integration.py`.

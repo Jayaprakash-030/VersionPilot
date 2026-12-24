@@ -1,3 +1,6 @@
+import io
+import json
+import os
 import unittest
 from datetime import datetime, timezone
 
@@ -38,7 +41,7 @@ class TestDaysSince(unittest.TestCase):
 class TestFetchRepoMetricsNotFound(unittest.TestCase):
     def test_missing_repo_raises_not_found_error(self) -> None:
         error = HTTPError("https://api.github.com/repos/o/r", 404, "Not Found", Message(), None)
-        with patch("app.core.github_client.urlopen", side_effect=error) as mock_open:
+        with patch("app.core.github_client.open_github", side_effect=error) as mock_open:
             with self.assertRaises(GitHubRepoNotFoundError) as ctx:
                 fetch_repo_metrics("https://github.com/o/r")
         self.assertIn("not found", str(ctx.exception))
@@ -47,11 +50,38 @@ class TestFetchRepoMetricsNotFound(unittest.TestCase):
 
     def test_server_error_is_a_plain_client_error(self) -> None:
         error = HTTPError("https://api.github.com/repos/o/r", 502, "Bad Gateway", Message(), None)
-        with patch("app.core.github_client.urlopen", side_effect=error), \
+        with patch("app.core.github_client.open_github", side_effect=error), \
              patch("app.core.retry.time.sleep"):
             with self.assertRaises(GitHubClientError) as ctx:
                 fetch_repo_metrics("https://github.com/o/r")
         self.assertNotIsInstance(ctx.exception, GitHubRepoNotFoundError)
+
+
+class TestGitHubToken(unittest.TestCase):
+    """All three activity requests send GITHUB_TOKEN when it is set."""
+
+    def _headers_sent(self) -> list[str | None]:
+        sent = []
+
+        def fake_open(request, timeout):
+            sent.append((request.full_url, request.get_header("Authorization")))
+            body = {"pushed_at": "2026-01-01T00:00:00Z", "published_at": "2026-01-01T00:00:00Z", "total_count": 3}
+            return io.BytesIO(json.dumps(body).encode("utf-8"))
+
+        with patch("app.core.github_client.open_github", side_effect=fake_open):
+            fetch_repo_metrics("https://github.com/o/r")
+        self.assertEqual(len(sent), 3)
+        self.assertTrue(all(url.startswith("https://api.github.com/") for url, _ in sent))
+        return [header for _, header in sent]
+
+    def test_token_is_sent_when_set(self) -> None:
+        with patch.dict("os.environ", {"GITHUB_TOKEN": "not-a-real-token"}):
+            self.assertEqual(self._headers_sent(), ["Bearer not-a-real-token"] * 3)
+
+    def test_no_login_header_without_a_token(self) -> None:
+        with patch.dict("os.environ"):
+            os.environ.pop("GITHUB_TOKEN", None)
+            self.assertEqual(self._headers_sent(), [None] * 3)
 
 
 if __name__ == "__main__":

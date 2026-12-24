@@ -1,8 +1,28 @@
 # Benchmark results: no-AI mode
 
-VersionPilot now catches **62.8% of the in-scope breaks (265 of 422)**, up from 36.5%, and its false alarms fell from **843 to 197**. Without Netflix dispatch it catches **39.8% (101 of 254)**, up from 33.1%. That is the API comparison plus name-only "possible" matches, with no AI. About 4 in 10 of its findings now point at a real break, up from 1 in 10.
+VersionPilot catches **62.8% of the in-scope breaks (265 of 422)**, with **244 false alarms**. Without Netflix dispatch it catches **39.8% (101 of 254)**. That is the API comparison plus name-only "possible" matches, with no AI. About 1 in 3 of its findings points at a real break.
 
-## Before and after
+## Latest change: arguments of functions in private files
+
+VersionPilot now also reports changed arguments when a function is written in a private file (`pkg/_impl.py`) but imported from a public place (`pkg.func`). Nothing else differs between these two runs.
+
+| Confirmed + possible | Before | After |
+|---|---|---|
+| In-scope recall | 62.8% (265/422) | 62.8% (265/422) |
+| In-scope recall without dispatch | 39.8% (101/254) | 39.8% (101/254) |
+| Signature changes found | 16 of 59 | 16 of 59 |
+| False alarms | 197 | **244** |
+| Precision | 39.6% | **34.6%** |
+| Findings | 873 | 920 |
+
+- **What got better:** nothing in this score. The change catches none of the 43 signature changes that were missed before.
+- **What got worse:** 47 more false alarms, all in the two scikit-learn cases, so precision fell by 5 points. No earlier finding was lost.
+- **What the 47 are:** real changes in scikit-learn on lines the fix commits left alone, so they count as false alarms here. 45 are `Ridge(...)` calls that rely on `tol`, whose default went from 0.001 to 0.0001 in 1.2. They are low severity and marked `possible`. The other 2 are `load_iris(True)` and a `make_blobs` call, which pass by position an argument that is keyword-only from 0.24. They are marked `confirmed`.
+- **Tried and left out:** also reporting methods removed from classes in private files. It added 30 more false alarms, found nothing, and most were matched by name only (`classes_`, `shuffle`).
+
+The sections below describe the earlier round, before this change. "This run" there means the run with 197 false alarms.
+
+## The earlier round: before and after
 
 Confirmed + possible findings (the headline tier):
 
@@ -85,7 +105,8 @@ Trade-off: 10 in-scope sites the first run caught are now missed. All 10 were lu
 
 ## How this was run
 
-- VersionPilot code: branch `wave4/scan-fixes` at edafd21. A rerun on main at 452ea28 gave the same findings in all 43 cases. Prompts version 1.4, griffe 2.5.0. Run on Dec 24, 2026.
+- Latest run: branch `fix/token-and-private-files` at 66ced1a, griffe 2.5.0, on Dec 24, 2026. `raw_no_key.jsonl` holds this run.
+- Earlier round: branch `wave4/scan-fixes` at edafd21. A rerun on main at 452ea28 gave the same findings in all 43 cases. Prompts version 1.4, griffe 2.5.0. Run on Dec 24, 2026.
 - `python3 eval/benchmark/run_benchmark.py --mode no_key && python3 eval/benchmark/score_benchmark.py --mode no_key`, with clones and package downloads reused from the cache folder.
 - Versions: the newest release of the dataset's `from_version` series and the first release of its `to_version` series (for example numpy 1.26.4 to 2.0.0).
 - Matching: a finding matches a site when the file is the same and its line is inside the site's line range, give or take 2 lines.

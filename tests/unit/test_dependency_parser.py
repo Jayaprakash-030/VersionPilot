@@ -181,7 +181,7 @@ dependencies = ["fastapi>=0.110", "requests==2.32.0"]
         with patch(
             "app.core.dependency_parser._fetch_default_branch",
             return_value="main",
-        ), patch("app.core.dependency_parser.urlopen") as mock_urlopen:
+        ), patch("app.core.dependency_parser.open_github") as mock_urlopen:
             response = mock_urlopen.return_value.__enter__.return_value
             response.read.return_value = (
                 '{"tree": ['
