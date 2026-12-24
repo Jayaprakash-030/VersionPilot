@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 import traceback
 from pathlib import Path
@@ -135,6 +136,21 @@ def run_local(args: argparse.Namespace) -> int:
     return 0
 
 
+GITHUB_TOKEN_WARNING = (
+    "[VersionPilot] GITHUB_TOKEN is not set. GitHub checks run unauthenticated "
+    "(60 requests an hour) and may come back with no data, which leaves the "
+    "risk level Unknown. Set GITHUB_TOKEN in your shell or a .env file."
+)
+
+
+def warn_if_no_github_token() -> bool:
+    """Print a warning to stderr when GITHUB_TOKEN is missing; return True if warned."""
+    if os.environ.get("GITHUB_TOKEN"):
+        return False
+    print(GITHUB_TOKEN_WARNING, file=sys.stderr)
+    return True
+
+
 def main() -> None:
     """CLI entry point: run basic or agent analysis and write the report."""
     args = parse_args()
@@ -144,6 +160,7 @@ def main() -> None:
             sys.exit(exit_code)
         return
 
+    warn_if_no_github_token()
     config = load_scoring_config(args.config)
     run_id = build_run_id(repo_url=args.repo_url, config_version=config.version)
     output_path = resolve_output_path(run_id, args.output, mode=args.mode)
