@@ -94,7 +94,7 @@ OPENAI_MODEL=gpt-5.4-nano    # optional; defaults to gpt-5.4-nano
 ```
 
 - **GITHUB_TOKEN:** without it, GitHub's API allows only 60 unauthenticated requests an hour, and a repo check can come back with no data and a risk level of Unknown. The CLI prints a warning when it is missing. Any personal access token with public read access works.
-- **OPENAI_API_KEY:** without it, agent mode falls back to its deterministic steps, and the MCP `check_upgrade` tool returns release-note hints and import locations instead of the exact lines that would break.
+- **OPENAI_API_KEY:** without it, agent mode falls back to its deterministic steps. The MCP server doesn't need it (see below).
 
 ---
 
@@ -158,10 +158,27 @@ versionpilot https://github.com/psf/requests --mode agent --repo-path /path/to/r
 | `health_report` | Scores a local project's dependencies: outdated packages and known vulnerabilities |
 | `scan_project` | Lists dependencies with an upgrade waiting, ranked by how much code imports them |
 | `get_breaking_changes` | Breaking changes and deprecations in a package's release notes between two versions |
-| `check_upgrade` | Which lines of the project would break if a package moved to a target version |
-| `suggest_fix` | A before/after line for one breakage (reads the file, never edits it) |
+| `check_upgrade` | The evidence on which lines would break if a package moved to a target version |
+| `suggest_fix` | A before/after line for one breaking line, with the code around it (reads the file, never edits it) |
 
 It also has an `upgrade_plan` prompt that walks through upgrading one dependency with these tools.
+
+### Your coding agent's AI does the judging
+
+The MCP server needs no AI key of its own. VersionPilot gathers the evidence with plain code and the AI you already use in Claude Code or Cursor decides what breaks:
+
+- **Evidence pack:** `check_upgrade` returns the breaking changes and deprecations from the release notes for the version range, the API names they mention, an excerpt of the notes, and every line that imports or uses the package with the code around it. Lines that use an API the notes name are flagged. It also returns plain scores (version gap, counts and an upgrade risk) and short instructions telling the agent how to judge.
+- **Client's model, when available:** if the editor supports MCP sampling, VersionPilot asks the editor's own model to judge the lines and returns its answer in `breakages` (`judged_by: "client_model"`). If sampling isn't supported or fails, the tool returns the evidence pack and your agent judges from it.
+
+`VERSIONPILOT_MCP_JUDGE` picks who judges:
+
+| Value | Who judges |
+|-------|------------|
+| `auto` (default) | The editor's model through sampling when it's offered, otherwise your agent from the evidence pack |
+| `agent` | Always your agent from the evidence pack; never sends a sampling request |
+| `server` | VersionPilot's own LLM key (`OPENAI_API_KEY`), as in agent mode |
+
+`VERSIONPILOT_MCP_SAMPLING_TIMEOUT` sets how many seconds to wait for the editor's model (default 90).
 
 **Claude Code:**
 
@@ -181,7 +198,7 @@ claude mcp add versionpilot -- versionpilot-mcp
 }
 ```
 
-If `versionpilot-mcp` isn't on the editor's PATH, use the full path to it inside your virtual environment. Set `GITHUB_TOKEN` and `OPENAI_API_KEY` in the environment the editor starts the server with.
+If `versionpilot-mcp` isn't on the editor's PATH, use the full path to it inside your virtual environment. Set `GITHUB_TOKEN` in the environment the editor starts the server with. No AI key is needed unless you set `VERSIONPILOT_MCP_JUDGE=server`.
 
 ---
 
@@ -243,8 +260,10 @@ app/
 │   └── rules_extractor.py   LLM extracts deprecation rules from release notes
 ├── mcp_server/         read-only MCP server (versionpilot-mcp)
 │   ├── server.py            stdio server, tool and prompt registration
-│   ├── tools.py             the five MCP tools
-│   └── project.py           safe project-path and file resolution
+│   ├── tools.py             the five MCP tools (no AI key needed)
+│   ├── judging.py           evidence pack, who judges, sampling prompts and reply checks
+│   ├── sampling.py          asks the editor's own model through MCP sampling
+│   └── project.py           safe project-path and file resolution, usage sites
 ├── local_scan.py       local-folder analysis (versionpilot with a folder target)
 └── main.py             CLI entry point (versionpilot)
 

@@ -3,7 +3,8 @@
 They find the project folder and its declared dependencies, list its Python
 files, and find where a package is imported. Nothing here writes to the
 project, installs packages or runs project code; it only lists and reads files.
-Main entry points: resolve_project_path, load_dependencies, find_import_sites.
+Main entry points: resolve_project_path, load_dependencies, find_import_sites,
+find_usage_sites.
 """
 from __future__ import annotations
 
@@ -26,14 +27,18 @@ __all__ = [
     "ProjectPathError",
     "file_inside_project",
     "find_import_sites",
+    "find_usage_sites",
+    "read_context",
     "import_names_for",
     "iter_python_files",
     "load_dependencies",
+    "package_matcher",
     "relative_path",
     "resolve_project_path",
 ]
 
 MAX_PYTHON_FILES = 5000
+DEFAULT_CONTEXT_LINES = 2
 
 # Distribution names whose import name differs from the PyPI name.
 _IMPORT_NAME_OVERRIDES = {
@@ -174,6 +179,179 @@ def find_import_sites(root: Path, package: str) -> list[dict]:
                 if _matches(node.module):
                     sites.append({"file": rel, "line": node.lineno, "module": node.module})
     return sites
+
+
+def package_matcher(package: str):
+    """Return a function that says whether a dotted module name belongs to ``package``.
+
+    A name belongs when it is one of the package's import names (from
+    import_names_for) or a submodule of one, ignoring case.
+    """
+    lowered = {m.lower() for m in import_names_for(package)}
+
+    def _matches(name: str) -> bool:
+        """Return True for one of the package's import names or a submodule of one."""
+        candidate = name.lower()
+        return any(candidate == m or candidate.startswith(m + ".") for m in lowered)
+
+    return _matches
+
+
+def _local_bindings(tree: ast.AST, matches) -> dict[str, str]:
+    """Map each local name that an import of the package creates to the full dotted name it stands for.
+
+    ``import pkg.sub`` binds "pkg" to "pkg", ``import pkg.sub as s`` binds "s"
+    to "pkg.sub", and ``from pkg.sub import f as g`` binds "g" to
+    "pkg.sub.f". Star imports and relative imports bind nothing.
+    """
+    bindings: dict[str, str] = {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if not matches(alias.name):
+                    continue
+                if alias.asname:
+                    bindings[alias.asname] = alias.name
+                else:
+                    root = alias.name.split(".", 1)[0]
+                    bindings[root] = root
+        elif isinstance(node, ast.ImportFrom) and node.module and node.level == 0:
+            if not matches(node.module):
+                continue
+            for alias in node.names:
+                if alias.name == "*":
+                    continue
+                bindings[alias.asname or alias.name] = f"{node.module}.{alias.name}"
+    return bindings
+
+
+def _dotted_chain(node: ast.AST) -> tuple[str, list[str]] | None:
+    """Split an attribute chain like ``a.b.c`` into its first name and the attributes after it.
+
+    Returns None when the chain does not start with a plain name (for example
+    ``f().x``).
+    """
+    parts: list[str] = []
+    current = node
+    while isinstance(current, ast.Attribute):
+        parts.append(current.attr)
+        current = current.value
+    if not isinstance(current, ast.Name):
+        return None
+    return current.id, list(reversed(parts))
+
+
+def _symbols_by_line(tree: ast.AST, matches) -> dict[int, set[str]]:
+    """Collect, per line, the package's full dotted names that the code imports or uses there.
+
+    Import statements report what they import. Other code reports the
+    longest attribute chain that starts with a bound name, written with the
+    real module name, so ``np.linalg.norm(x)`` after ``import numpy as np``
+    gives "numpy.linalg.norm". A bare bound name, such as ``parse_date`` after
+    ``from pkg.helpers import parse_date``, gives "pkg.helpers.parse_date".
+    """
+    bindings = _local_bindings(tree, matches)
+    found: dict[int, set[str]] = {}
+
+    def _add(line: int, symbol: str) -> None:
+        """Record one symbol on one line."""
+        found.setdefault(line, set()).add(symbol)
+
+    inner_values: set[int] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Attribute):
+            inner_values.add(id(node.value))
+
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if matches(alias.name):
+                    _add(node.lineno, alias.name)
+        elif isinstance(node, ast.ImportFrom) and node.module and node.level == 0:
+            if matches(node.module):
+                for alias in node.names:
+                    name = node.module if alias.name == "*" else f"{node.module}.{alias.name}"
+                    _add(node.lineno, name)
+        elif isinstance(node, ast.Attribute) and id(node) not in inner_values:
+            chain = _dotted_chain(node)
+            if chain and chain[0] in bindings:
+                _add(node.lineno, ".".join([bindings[chain[0]], *chain[1]]))
+        elif isinstance(node, ast.Name) and id(node) not in inner_values:
+            if isinstance(node.ctx, ast.Load) and node.id in bindings:
+                _add(node.lineno, bindings[node.id])
+    return found
+
+
+def _numbered_context(lines: list[str], line: int, context_lines: int) -> str:
+    """Return the lines around ``line`` (1-based), each prefixed with its number, as one text block."""
+    start = max(1, line - context_lines)
+    end = min(len(lines), line + context_lines)
+    width = len(str(end))
+    return "\n".join(f"{n:>{width}} | {lines[n - 1]}" for n in range(start, end + 1))
+
+
+def find_usage_sites(
+    root: Path, package: str, context_lines: int = DEFAULT_CONTEXT_LINES
+) -> list[dict]:
+    """Return every line where the project imports or uses ``package``, with the code around it.
+
+    Works like find_import_sites but goes past the import lines: it also finds
+    the lines that call or reach into the package through the names those
+    imports create (see _symbols_by_line). This is the evidence a calling AI
+    needs to judge which lines an upgrade would break. Files that cannot be
+    read or parsed are skipped.
+
+    Args:
+        root: The project folder.
+        package: The PyPI distribution name.
+        context_lines: How many lines to show above and below each site.
+
+    Returns:
+        A list of dicts, in file and line order, with "file" (relative to the
+        project), "line", "code" (the line itself), "symbols" (the package's
+        dotted names used on that line, sorted) and "context" (the
+        surrounding lines, numbered).
+    """
+    matches = package_matcher(package)
+    sites: list[dict] = []
+    for file_path in iter_python_files(root):
+        try:
+            source = file_path.read_text(encoding="utf-8")
+            tree = ast.parse(source)
+        except (OSError, UnicodeDecodeError, SyntaxError, ValueError):
+            continue
+        by_line = _symbols_by_line(tree, matches)
+        if not by_line:
+            continue
+        lines = source.splitlines()
+        rel = relative_path(root, file_path)
+        for line in sorted(by_line):
+            if line < 1 or line > len(lines):
+                continue
+            sites.append(
+                {
+                    "file": rel,
+                    "line": line,
+                    "code": lines[line - 1].strip(),
+                    "symbols": sorted(by_line[line]),
+                    "context": _numbered_context(lines, line, context_lines),
+                }
+            )
+    return sites
+
+
+def read_context(path: Path, line: int, context_lines: int = DEFAULT_CONTEXT_LINES) -> str:
+    """Return the numbered lines around ``line`` in a file, or "" when the file cannot be read.
+
+    Used by suggest_fix to show the calling AI the code around one breakage.
+    """
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except (OSError, UnicodeDecodeError):
+        return ""
+    if line < 1 or line > len(lines):
+        return ""
+    return _numbered_context(lines, line, context_lines)
 
 
 def relative_path(root: Path, file_path: Path | str) -> str:

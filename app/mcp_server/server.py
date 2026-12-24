@@ -3,7 +3,9 @@
 MCP (Model Context Protocol) is the standard way AI coding tools such as Claude
 Code and Cursor call outside tools. This file registers the five checks from
 tools.py, plus one prompt, and serves them over stdio (talking through standard
-input and output). Start it with ``versionpilot-mcp`` or ``python -m app.mcp_server``;
+input and output). check_upgrade and suggest_fix are registered in their
+sampling.py versions, which can ask the client's own model to judge; no
+VersionPilot AI key is needed. Start it with ``versionpilot-mcp`` or ``python -m app.mcp_server``;
 it needs the optional extra ``pip install "versionpilot[mcp]"``. Entry points: build_server, main.
 """
 from __future__ import annotations
@@ -17,9 +19,11 @@ SERVER_NAME = "versionpilot"
 INSTRUCTIONS = (
     "VersionPilot tells you what will break before you upgrade a Python dependency. "
     "All tools are read-only: they never edit files or install packages. "
-    "Typical flow: scan_project to find upgrades waiting, check_upgrade for the "
-    "package you plan to move, suggest_fix for each breakage, then make the edits "
-    "and run the tests yourself."
+    "VersionPilot gathers the evidence (release notes, breaking changes, every line "
+    "that uses the package) and you judge which lines break, unless a tool says the "
+    "client's model already did. Typical flow: scan_project to find upgrades waiting, "
+    "check_upgrade for the package you plan to move, suggest_fix for each line that "
+    "breaks, then make the edits and run the tests yourself."
 )
 
 # (tool function, title, description)
@@ -27,9 +31,11 @@ TOOL_SPECS: list[tuple[Any, str, str]] = [
     (
         tools.check_upgrade,
         "Check an upgrade",
-        "Before upgrading a dependency, list the lines in this project that would break: "
-        "file, line, old API, replacement, source link and confidence. Also returns "
-        "breaking-change hints from the release notes and where the package is imported. "
+        "Before upgrading a dependency, gather the evidence on which lines would break: "
+        "breaking changes and deprecations from the release notes for the version range, "
+        "the API names they mention, and every line that imports or uses the package with "
+        "the code around it, plus scores and instructions for judging. breakages is filled "
+        "in when the client's model judged them; otherwise you judge from the evidence. "
         "target_version defaults to the latest release.",
     ),
     (
@@ -47,9 +53,10 @@ TOOL_SPECS: list[tuple[Any, str, str]] = [
     (
         tools.suggest_fix,
         "Suggest a fix for one breakage",
-        "Given one breakage from check_upgrade, return the current line and a suggested "
-        "replacement line. Reads the file but never edits it; after is null when no "
-        "safe one-line rewrite exists.",
+        "Given one breaking line, return the current line, the code around it and a "
+        "replacement line when a plain name swap is safe. Reads the file but never edits "
+        "it; when after is null, write the change yourself from context (or use "
+        "client_model_suggestion when present).",
     ),
     (
         tools.health_report,
@@ -65,7 +72,9 @@ def build_server() -> Any:
 
     Registers every function in TOOL_SPECS under its own function name, with
     the title and description given there (those descriptions, not the
-    functions' docstrings, are what AI clients see). Each tool gets the same
+    functions' docstrings, are what AI clients see). A tool with a sampling
+    version (sampling.WRAPPERS) is registered as that version, which gets the
+    request context and can ask the client's model to judge. Each tool gets the same
     annotations, hints that tell the client the tool never changes anything,
     is safe to repeat, and reaches outside services over the network. Also
     registers the "upgrade_plan" prompt, a ready-made set of steps a client can
@@ -81,6 +90,8 @@ def build_server() -> Any:
     from mcp.server.mcpserver import MCPServer
     from mcp.types import ToolAnnotations
 
+    from . import sampling
+
     server = MCPServer(SERVER_NAME, instructions=INSTRUCTIONS)
     read_only = ToolAnnotations(
         read_only_hint=True,
@@ -89,16 +100,20 @@ def build_server() -> Any:
         open_world_hint=True,
     )
     for function, title, description in TOOL_SPECS:
+        handler = sampling.WRAPPERS.get(function, function)
         server.tool(
             name=function.__name__,
             title=title,
             description=description,
             annotations=read_only,
-        )(function)
+        )(handler)
 
     @server.prompt(
         name="upgrade_plan",
-        description="Walk through upgrading one dependency with VersionPilot's tools.",
+        description=(
+            "Walk through upgrading one dependency: VersionPilot gathers the evidence "
+            "and you judge which lines break."
+        ),
     )
     def upgrade_plan(project_path: str, package: str, target_version: str = "") -> str:
         return tools.upgrade_plan_prompt(project_path, package, target_version)
