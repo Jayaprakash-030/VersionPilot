@@ -7,8 +7,11 @@ security problems), and returns a plain dict report. It only reads; it never
 writes to, creates or deletes anything in the scanned folder. GitHub activity
 does not apply to a local folder, so the health score uses only the
 dependency and security weights from the scoring config, rescaled to sum to 1.
-Used by the CLI (main.run_local) and the MCP server. Main entry points:
-analyze_local_project and is_remote_target.
+With compare_apis=True (the CLI's --api-diff), it also compares the public
+API of each outdated package's current and latest versions (api_diff.py, no
+AI key needed) and scans the folder's code for the lines those changes
+break. Used by the CLI (main.run_local) and the MCP server. Main entry
+points: analyze_local_project and is_remote_target.
 """
 
 from __future__ import annotations
@@ -18,6 +21,9 @@ import os
 from pathlib import Path
 from typing import Any
 
+from .analysis.api_diff import compare_package_versions
+from .analysis.deprecated_api_scanner import DeprecatedAPIScanner
+from .analysis.release_notes_fetcher import resolve_pin_lower_bound
 from .core.dependency_freshness import (
     DependencyFreshnessError,
     check_dependency_freshness,
@@ -114,6 +120,61 @@ def _local_health_score(
     return round(score, 2)
 
 
+# Most outdated packages compared in one local run.
+MAX_API_DIFF_PACKAGES = 20
+
+
+def compare_outdated_apis(root: Path, dependency_rows: list[dict[str, Any]]) -> dict[str, Any]:
+    """Compare each outdated package's current and latest API and find the lines in the folder that break.
+
+    Only rows that are outdated and have a readable pinned version are
+    compared, at most MAX_API_DIFF_PACKAGES of them. No AI is used. The
+    folder is only read.
+
+    Returns:
+        {"packages": [{package, from_version, to_version, status, reason,
+        change_count}], "findings": [scanner findings as dicts, each with
+        source "api_diff"], "finding_count", "skipped_files"}.
+    """
+    packages: list[dict[str, Any]] = []
+    rules: dict[str, Any] = {}
+    outdated = [r for r in dependency_rows if r.get("outdated") and r.get("latest_version")]
+    for row in outdated[:MAX_API_DIFF_PACKAGES]:
+        from_version = resolve_pin_lower_bound(row.get("version"))
+        result = compare_package_versions(row["name"], from_version, row["latest_version"])
+        packages.append(
+            {
+                "package": row["name"],
+                "from_version": from_version,
+                "to_version": row["latest_version"],
+                "status": result.get("status"),
+                "reason": result.get("reason", ""),
+                "change_count": result.get("change_count", 0),
+            }
+        )
+        rules.update(result.get("rules") or {})
+    for row in outdated[MAX_API_DIFF_PACKAGES:]:
+        packages.append(
+            {
+                "package": row["name"],
+                "status": "skipped",
+                "reason": f"only {MAX_API_DIFF_PACKAGES} packages are compared per run",
+            }
+        )
+    findings: list[dict[str, Any]] = []
+    skipped_files: list[str] = []
+    if rules:
+        scanner = DeprecatedAPIScanner(rules=rules)
+        findings = [f.to_dict() for f in scanner.scan_repository_path(str(root))]
+        skipped_files = list(scanner.skipped_files)
+    return {
+        "packages": packages,
+        "findings": findings,
+        "finding_count": len(findings),
+        "skipped_files": skipped_files,
+    }
+
+
 def analyze_local_project(
     path: str | os.PathLike[str] = ".",
     *,
@@ -121,6 +182,7 @@ def analyze_local_project(
     check_freshness: bool = True,
     check_vulnerabilities: bool = True,
     timeout_seconds: int = 8,
+    compare_apis: bool = False,
 ) -> dict[str, Any]:
     """Check the dependencies of a local project folder and return a report. Read-only.
 
@@ -140,6 +202,10 @@ def analyze_local_project(
         check_freshness: Whether to ask PyPI for latest versions.
         check_vulnerabilities: Whether to ask OSV for known vulnerabilities.
         timeout_seconds: How long to wait on each network request.
+        compare_apis: Also compare each outdated package's current and
+            latest API and scan the folder for lines that break
+            (compare_outdated_apis); the result goes in "api_diff". It
+            downloads both versions of each package into a private cache.
 
     Returns:
         A dict with the run id, folder, scores (activity_score is None), risk
@@ -235,7 +301,7 @@ def analyze_local_project(
             }
         )
 
-    return {
+    payload: dict[str, Any] = {
         "source": "local",
         "run_id": _build_local_run_id(str(root), config.version),
         "project_path": str(root),
@@ -266,3 +332,6 @@ def analyze_local_project(
         "data_completeness": data_completeness,
         "confidence_score": confidence_score,
     }
+    if compare_apis:
+        payload["api_diff"] = compare_outdated_apis(root, dependency_rows)
+    return payload

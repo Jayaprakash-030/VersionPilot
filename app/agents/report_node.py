@@ -329,6 +329,42 @@ def _incomplete_rules_extraction(state: VersionPilotState) -> list[dict]:
     return incomplete
 
 
+def _api_diff_status(state: VersionPilotState) -> list[dict]:
+    """List each package's old-vs-new API comparison from the provenance records (newest record per package wins).
+
+    Returns:
+        A list of {"package", "status", "from_version", "to_version",
+        "change_count", "reason"} dicts in the order the packages were checked.
+    """
+    latest: dict[str, dict] = {}
+    for entry in state.get("provenance") or []:
+        source = str(entry.get("source") or "")
+        if source.startswith("api_diff:"):
+            latest[source.split(":", 1)[1]] = entry
+    return [
+        {
+            "package": package,
+            "status": entry.get("status"),
+            "from_version": entry.get("from_version"),
+            "to_version": entry.get("to_version"),
+            "change_count": entry.get("change_count", 0),
+            "reason": entry.get("reason", ""),
+        }
+        for package, entry in latest.items()
+    ]
+
+
+def _api_diff_notice(state: VersionPilotState) -> str:
+    """Return a summary sentence naming packages whose old-vs-new API comparison was incomplete or failed, or ""."""
+    gaps = [item["package"] for item in _api_diff_status(state) if item["status"] in ("partial", "error")]
+    if not gaps:
+        return ""
+    return (
+        f" The comparison of old and new code was incomplete for {', '.join(gaps)},"
+        " so API changes there may be missed."
+    )
+
+
 def _rules_gap_notice(state: VersionPilotState) -> str:
     """Return a summary sentence naming the packages whose deprecated-API names may be missing, or ""."""
     packages = [item["package"] for item in _incomplete_rules_extraction(state)]
@@ -340,6 +376,15 @@ def _rules_gap_notice(state: VersionPilotState) -> str:
     )
 
 
+def _findings_by_source(deprecated_findings: list[dict]) -> dict[str, int]:
+    """Count the code-scan findings by where their rule came from ("changelog", "api_diff", "changelog+api_diff")."""
+    counts: dict[str, int] = {}
+    for finding in deprecated_findings:
+        source = str(finding.get("source") or "changelog")
+        counts[source] = counts.get(source, 0) + 1
+    return counts
+
+
 def _deduped_key_findings(deprecated_findings: list[dict]) -> list[dict]:
     """Merge repeated deprecated-API hits into one key finding per package and symbol.
 
@@ -349,9 +394,12 @@ def _deduped_key_findings(deprecated_findings: list[dict]) -> list[dict]:
     severity, counts the rest, and keeps the order in which each group first
     appeared.
 
+    Each finding also says where its rule came from ("source"): the release
+    notes ("changelog"), the old-vs-new API comparison ("api_diff") or both.
+
     Returns:
         A list of report findings, each with "finding" (text), "evidence"
-        (package and count) and "severity".
+        (package, count and source), "severity" and "source".
     """
     groups: dict[tuple[str, str], dict] = {}
     order: list[tuple[str, str]] = []
@@ -366,6 +414,8 @@ def _deduped_key_findings(deprecated_findings: list[dict]) -> list[dict]:
                 "package": package,
                 "symbol": symbol,
                 "severity": finding.get("severity", "medium"),
+                "source": str(finding.get("source") or "changelog"),
+                "note": str(finding.get("note") or ""),
                 "count": 0,
                 "sample": f"{file_path}:{line}",
             }
@@ -376,20 +426,29 @@ def _deduped_key_findings(deprecated_findings: list[dict]) -> list[dict]:
     for key in order:
         group = groups[key]
         count = group["count"]
+        label = (
+            "API changed in the new version"
+            if group["source"] == "api_diff"
+            else "Deprecated API usage"
+        )
         if count == 1:
-            finding_text = (
-                f"Deprecated API usage: {group['symbol']} at {group['sample']}"
-            )
+            finding_text = f"{label}: {group['symbol']} at {group['sample']}"
         else:
             finding_text = (
-                f"Deprecated API usage: {group['symbol']} "
+                f"{label}: {group['symbol']} "
                 f"({count} occurrences; e.g. {group['sample']})"
             )
+        if group["source"] == "api_diff" and group["note"]:
+            finding_text += f" ({group['note']})"
         findings.append(
             {
                 "finding": finding_text,
-                "evidence": f"package={group['package']}, occurrences={count}",
+                "evidence": (
+                    f"package={group['package']}, occurrences={count}, "
+                    f"source={group['source']}"
+                ),
                 "severity": group["severity"],
+                "source": group["source"],
             }
         )
     return findings
@@ -528,7 +587,7 @@ def _template_report(state: VersionPilotState, effective_risk: str | None = None
         "mode": "agent",
         "summary": (
             f"{_facts_sentence(state, published_risk, counts)}"
-            f"{_rules_source_notice(state)}{_rules_gap_notice(state)}"
+            f"{_rules_source_notice(state)}{_rules_gap_notice(state)}{_api_diff_notice(state)}"
         ),
         "health_score": _published_health_score(state),
         "risk_level": published_risk,
@@ -546,6 +605,8 @@ def _template_report(state: VersionPilotState, effective_risk: str | None = None
             "migration_analysis_failed_steps": state.get("migration_analysis_failed_steps") or [],
             "deprecated_api_rules_source": _deprecated_api_rules_source(state),
             "rules_extraction_incomplete": _incomplete_rules_extraction(state),
+            "api_diff": _api_diff_status(state),
+            "findings_by_source": _findings_by_source(deprecated_findings),
         },
     }
 
@@ -677,7 +738,7 @@ def report_node(state: VersionPilotState) -> dict:
         "retry_count": state.get("retry_count", 0),
     }
     if "summary" in accepted:
-        for notice in (_rules_source_notice(state), _rules_gap_notice(state)):
+        for notice in (_rules_source_notice(state), _rules_gap_notice(state), _api_diff_notice(state)):
             if notice and notice.strip() not in final_report["summary"]:
                 final_report["summary"] += notice
 

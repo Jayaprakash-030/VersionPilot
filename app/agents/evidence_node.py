@@ -18,8 +18,14 @@ from datetime import datetime, timezone
 from app.agents.migration_filter import filter_migration_plan
 from app.agents.state import VersionPilotState
 from app.agents.llm_client import merge_llm_usage
+from app.analysis.api_diff import merge_rules
 from app.tools.rules_extractor import RulesExtractor
 from app.tools.tool_registry import ToolRegistry
+
+
+# Most packages compared per run, so a project with many dependencies does
+# not spend minutes downloading them all.
+MAX_API_DIFF_PACKAGES = 20
 
 
 def _now_iso() -> str:
@@ -39,9 +45,13 @@ def evidence_node(state: VersionPilotState) -> dict:
     2. Fetch the repo's dependency names and versions (skipped, like the
        clone in step 4, when the V1 pipeline found a permanent failure such
        as a link that is not a GitHub repository).
-    3. For each dependency, fetch release notes; if there are any, have the
-       LLM extract deprecation rules and scan the notes for breaking changes.
-    4. Scan the code for deprecated-API use with the extracted rules. With
+    3. For each dependency, fetch release notes and compare the public API
+       of the current and latest versions (api_diff, no LLM needed, for at
+       most MAX_API_DIFF_PACKAGES packages per run); if there are notes,
+       have the LLM extract deprecation rules and scan the notes for
+       breaking changes.
+    4. Scan the code for deprecated-API use with both kinds of rule merged
+       (api_diff.merge_rules; each finding says where it came from). With
        no repo_path, the repo is cloned to a temporary folder first and
        deleted after the scan.
     5. Gather all breaking-change findings into one summary.
@@ -169,6 +179,8 @@ def evidence_node(state: VersionPilotState) -> dict:
     # Step 3: Per-dependency release notes + LLM rule extraction + changelog analysis
     # ------------------------------------------------------------------
     combined_rules: dict = {}
+    api_rules: dict = {}
+    api_diff_runs = 0
     breaking_changes_list: list[dict] = []
 
     for dep in dependencies:
@@ -185,6 +197,38 @@ def evidence_node(state: VersionPilotState) -> dict:
         record_migration_check(
             f"release_notes:{name}", notes_result.get("status", "ok")
         )
+
+        # Compare the old and new versions' code directly. This needs no
+        # LLM and catches removals the release notes never mention. It does
+        # not count toward migration completeness: it adds evidence, and a
+        # package whose compiled code cannot be read should not look like a
+        # failed step.
+        api_from = notes_result.get("from_version")
+        api_to = notes_result.get("to_version") or notes_result.get("latest_version")
+        if notes_result.get("status") in ("ok", "no_notes_available") and api_from and api_to:
+            if api_diff_runs >= MAX_API_DIFF_PACKAGES:
+                api_result: dict = {
+                    "status": "skipped",
+                    "reason": f"only {MAX_API_DIFF_PACKAGES} packages are compared per run",
+                }
+            else:
+                api_diff_runs += 1
+                api_result = registry.compare_package_apis(name, api_from, api_to)
+                if not isinstance(api_result, dict):
+                    api_result = {"status": "skipped", "reason": "no comparison result"}
+            api_entry = {
+                "source": f"api_diff:{name}",
+                "timestamp": _now_iso(),
+                "status": str(api_result.get("status", "error")),
+                "from_version": str(api_from),
+                "to_version": str(api_to),
+                "change_count": int(api_result.get("change_count") or 0),
+            }
+            if api_result.get("reason"):
+                api_entry["reason"] = str(api_result["reason"])
+            provenance.append(api_entry)
+            if isinstance(api_result.get("rules"), dict):
+                api_rules.update(api_result["rules"])
 
         notes_text = notes_result.get("notes_text", "")
         if not notes_text:
@@ -275,7 +319,7 @@ def evidence_node(state: VersionPilotState) -> dict:
             # found" — do NOT fall back to the static stub JSON.
             scan_result = registry.scan_deprecated_apis(
                 repo_path,
-                rules=combined_rules,
+                rules=merge_rules(combined_rules, api_rules) if api_rules else combined_rules,
             )
             scan_entry = {
                 "source": "deprecated_api_scan",
@@ -283,6 +327,8 @@ def evidence_node(state: VersionPilotState) -> dict:
                 "status": scan_result.get("status", "ok"),
                 "rules_source": scan_result.get("rules_source", "unknown"),
             }
+            if isinstance(scan_result.get("rule_sources"), list):
+                scan_entry["rule_sources"] = list(scan_result["rule_sources"])
             if scan_result.get("skipped_files"):
                 scan_entry["skipped_files"] = list(scan_result["skipped_files"])
             provenance.append(scan_entry)

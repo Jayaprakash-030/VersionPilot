@@ -15,6 +15,7 @@ from typing import Any
 
 from app.analysis.changelog_analyzer import ChangelogAnalyzer
 from app.core.dependency_parser import fetch_dependencies
+from app.analysis.api_diff import compare_package_versions
 from app.analysis.deprecated_api_scanner import DeprecatedAPIScanner
 from app.analysis.migration_planner import MigrationPlanner
 from app.core.github_client import GitHubClientError, parse_repo_url
@@ -176,13 +177,15 @@ class ToolRegistry:
     ) -> dict[str, Any]:
         """Scan every Python file in a local repo clone for uses of deprecated APIs.
 
-        ``rules`` should be LLM-extracted (or ``{}`` when none were found);
-        None counts as ``{}``. With no rules nothing can match, and
+        ``rules`` come from the LLM's reading of the release notes, the
+        old-vs-new API comparison, or both merged (or ``{}`` when none were
+        found); None counts as ``{}``. With no rules nothing can match, and
         rules_source says "no_rules_extracted" instead of "dynamic".
 
         Returns:
-            On success: rules_source, finding_count, findings (each a dict)
-            and skipped_files (files that could not be read or parsed, such
+            On success: rules_source, rule_sources (which kinds of rule were
+            used, such as ["api_diff", "changelog"]), finding_count, findings
+            (each a dict with its own "source") and skipped_files (files that could not be read or parsed, such
             as a very deeply nested one). On failure the dict also carries
             rules_source.
         """
@@ -194,6 +197,7 @@ class ToolRegistry:
             return {
                 "status": "ok",
                 "rules_source": rules_source,
+                "rule_sources": _rule_sources(effective_rules),
                 "finding_count": len(findings),
                 "findings": [f.to_dict() for f in findings],
                 "skipped_files": list(scanner.skipped_files),
@@ -204,6 +208,28 @@ class ToolRegistry:
                 "rules_source": rules_source,
                 "error": str(exc),
             }
+
+    # ------------------------------------------------------------------
+    # Old-vs-new API comparison
+    # ------------------------------------------------------------------
+
+    def compare_package_apis(
+        self,
+        package: str,
+        from_version: str | None,
+        to_version: str | None,
+    ) -> dict[str, Any]:
+        """Compare the public API of two versions of a package (app/analysis/api_diff.py).
+
+        Needs no LLM. Returns the api_diff result dict: status ("ok",
+        "partial", "skipped", "unavailable" or "error"), reason, changes and
+        rules (in the scanner's rules shape, each marked source "api_diff").
+        Never raises.
+        """
+        try:
+            return compare_package_versions(package, from_version, to_version)
+        except Exception as exc:  # noqa: BLE001
+            return {"status": "error", "reason": str(exc), "changes": [], "rules": {}}
 
     # ------------------------------------------------------------------
     # Dependency name list (needed for per-dependency release notes)
@@ -343,6 +369,16 @@ _TRANSIENT_GIT_MARKERS = (
     "error: 503",
     "error: 504",
 )
+
+
+def _rule_sources(rules: dict[str, Any]) -> list[str]:
+    """List the sources behind a rules dict ("changelog", "api_diff"), sorted; "changelog+api_diff" counts as both."""
+    found: set[str] = set()
+    for package_rules in rules.values():
+        for meta in (package_rules or {}).get("deprecated_symbols", {}).values():
+            source = str((meta or {}).get("source") or "changelog")
+            found.update(source.split("+"))
+    return sorted(found)
 
 
 def _git_error_is_transient(stderr: str) -> bool:

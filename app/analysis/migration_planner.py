@@ -200,6 +200,7 @@ class MigrationPlanner:
                     "symbol": symbol,
                     "replacement": replacement_text,
                     "severity": finding.get("severity", "medium"),
+                    "source": str(finding.get("source") or "changelog"),
                     "locations": [],
                     "file_path": file_path,
                     "line": line_num,
@@ -231,6 +232,7 @@ class MigrationPlanner:
                     "action": action,
                     "severity": group["severity"],
                     "confidence": "ast_scan",
+                    "source": group["source"],
                     "occurrence_count": occurrence_count,
                     "sample_locations": group["locations"][: self._MAX_SAMPLE_LOCATIONS],
                 }
