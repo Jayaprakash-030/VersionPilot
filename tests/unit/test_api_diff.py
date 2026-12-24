@@ -433,3 +433,35 @@ def test_changes_to_rules_groups_argument_checks_on_one_symbol():
     assert rule["severity"] == "high"
     assert [c["check"] for c in rule["call_checks"]] == ["removed", "default_changed"]
     assert rule["source"] == "api_diff"
+
+
+def test_type_info_lets_the_scan_follow_returned_objects(monkeypatch, tmp_path):
+    monkeypatch.setenv("VERSIONPILOT_API_DIFF", "1")
+    old = dict(OLD)
+    old["fakepkg/io.py"] = (
+        "from fakepkg.core import Frame\n\n"
+        "class Reader:\n    def close(self):\n        pass\n\n"
+        "def load(path) -> Frame:\n    return Frame()\n\n"
+        "def read(path) -> 'Frame | Reader':\n    return Frame()\n"
+    )
+    new = dict(NEW)
+    new["fakepkg/io.py"] = old["fakepkg/io.py"]
+    fake = FakePyPI()
+    fake.add("1.0", make_wheel(old))
+    fake.add("2.0", make_wheel(new))
+    monkeypatch.setattr(api_diff, "_http_get", fake)
+    result = api_diff.compare_package_versions("fakepkg", "1.0", "2.0", cache_dir=tmp_path / "c")
+    info = result["rules"]["fakepkg"]["type_info"]
+    assert info["return_types"]["fakepkg.io.load"] == ["fakepkg.core.Frame"]
+    assert "fakepkg.Frame" in info["classes"]["fakepkg.core.Frame"]["paths"]
+    source = (
+        "from fakepkg.io import load, read\n"
+        "f = load('x')\n"
+        "f.append(1)\n"           # 3: removed method, type from the return annotation
+        "g = read('x')\n"
+        "g.append(1)\n"           # 5: Frame | Reader, only Frame has append
+        "h = something()\n"
+        "h.append(1)\n"           # 7: unknown object, common name: not flagged
+    )
+    findings = DeprecatedAPIScanner(result["rules"]).scan_python_source(source)
+    assert sorted((f.line, f.certainty) for f in findings) == [(3, "confirmed"), (5, "confirmed")]

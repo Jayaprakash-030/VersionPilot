@@ -426,7 +426,8 @@ def changes_to_rules(package: str, changes: list[dict[str, Any]], from_version: 
     pandas.DataFrame.append). Argument changes become "call_checks" on the
     function's rule, so the scanner only flags calls that the change
     actually breaks. A path that was itself removed is not also given
-    argument checks.
+    argument checks. A removed method or attribute of a class is marked
+    "method": True, so the code scan can match it on variables by name.
 
     Returns:
         {package: {"deprecated_symbols": {symbol: {replacement, severity,
@@ -470,6 +471,7 @@ def changes_to_rules(package: str, changes: list[dict[str, Any]], from_version: 
                     "note": note,
                     "source": SOURCE,
                     "kind": str(change.get("kind", "OBJECT_REMOVED")).lower(),
+                    "method": bool(change.get("in_class")),
                 }
     return {package: {"deprecated_symbols": symbols}} if symbols else {}
 
@@ -488,14 +490,18 @@ def merge_rules(changelog_rules: dict | None, api_rules: dict | None) -> dict:
     for package, package_rules in (changelog_rules or {}).items():
         symbols = (package_rules or {}).get("deprecated_symbols", {}) or {}
         merged[package] = {
+            **{k: v for k, v in (package_rules or {}).items() if k != "deprecated_symbols"},
             "deprecated_symbols": {
                 symbol: {**meta, "source": meta.get("source") or CHANGELOG_SOURCE}
                 for symbol, meta in symbols.items()
                 if isinstance(meta, dict)
-            }
+            },
         }
     for package, package_rules in (api_rules or {}).items():
-        target = merged.setdefault(package, {"deprecated_symbols": {}})["deprecated_symbols"]
+        entry = merged.setdefault(package, {"deprecated_symbols": {}})
+        if isinstance((package_rules or {}).get("type_info"), dict):
+            entry["type_info"] = package_rules["type_info"]
+        target = entry["deprecated_symbols"]
         for symbol, meta in ((package_rules or {}).get("deprecated_symbols", {}) or {}).items():
             kept = target.get(symbol)
             if kept is None:
@@ -654,6 +660,10 @@ def compare_package_versions(
     status = "partial" if warnings else "ok"
     if not answer.get("compared_modules") and answer.get("errors"):
         status = "error"
+    rules = changes_to_rules(package, changes, str(from_version), str(to_version))
+    type_info = answer.get("type_info")
+    if rules and isinstance(type_info, dict) and type_info.get("return_types"):
+        rules[package]["type_info"] = type_info
     result = _result(
         package,
         from_version,
@@ -662,7 +672,7 @@ def compare_package_versions(
         "; ".join(warnings) if status != "ok" else "",
         changes=changes,
         change_count=len(changes),
-        rules=changes_to_rules(package, changes, str(from_version), str(to_version)),
+        rules=rules,
         modules=modules,
         compiled_modules=compiled,
         warnings=warnings,
@@ -676,7 +686,7 @@ def compare_package_versions(
 # same pair is often asked about again (check_upgrade, then
 # get_breaking_changes). A result is reused only when it was made by the
 # same RESULT_FORMAT and griffe version, and never when inspection is on.
-RESULT_FORMAT = 1
+RESULT_FORMAT = 3
 
 
 def _griffe_version() -> str:

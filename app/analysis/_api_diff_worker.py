@@ -447,6 +447,10 @@ def _compare_module(old_root: Any, new_root: Any) -> list[dict[str, Any]]:
                 public_paths=_public_paths(path, aliases),
             )
             if kind == "OBJECT_REMOVED":
+                try:
+                    change["in_class"] = bool(breakage.obj.parent.is_class)
+                except Exception:  # noqa: BLE001
+                    change["in_class"] = False
                 replacement, reason = _hint_for_removed(path, old_root, new_root, new_index)
                 if replacement:
                     change["replacement"] = replacement
@@ -483,6 +487,125 @@ def _compare_module(old_root: Any, new_root: Any) -> list[dict[str, Any]]:
     return changes
 
 
+MAX_RETURN_TYPES = 20_000
+
+
+def _annotation_classes(expr: Any, root: Any, depth: int = 0) -> list[str]:
+    """The package classes a return annotation names.
+
+    Handles ``A``, ``A | B``, ``Optional[A]``, ``Union[A, B]``, a generic
+    class such as ``ndarray[Any, dtype]`` (gives ndarray) and a type alias
+    such as numpy's ``NDArray`` (followed to what it stands for). Other
+    shapes, like ``list[A]`` or ``Callable[...]``, give [], because the
+    value is then not an A. Each name is resolved to the class's own path
+    and kept only when it is a class in this package.
+    """
+    names: list[Any] = []
+
+    def collect(node: Any) -> None:
+        kind = type(node).__name__
+        if kind == "ExprName":
+            names.append(node)
+        elif kind == "ExprBinOp" and getattr(node, "operator", "") == "|":
+            collect(node.left)
+            collect(node.right)
+        elif kind == "ExprSubscript":
+            if str(getattr(node, "left", "")).split(".")[-1] in ("Optional", "Union"):
+                inner = node.slice
+                for element in getattr(inner, "elements", [inner]):
+                    collect(element)
+            else:
+                collect(node.left)
+
+    collect(expr)
+    top = root.path.split(".")[0]
+    found: list[str] = []
+    for name in names:
+        try:
+            path = name.canonical_path
+        except Exception:  # noqa: BLE001
+            continue
+        if not path or not path.startswith(top + ".") or str(name) == "None":
+            continue
+        obj = _lookup(root, path)
+        try:
+            if obj is not None and obj.is_alias:
+                obj = obj.final_target
+        except Exception:  # noqa: BLE001
+            obj = None
+        if obj is None:
+            continue
+        if getattr(obj, "is_attribute", False) and depth < 2 and getattr(obj, "value", None) is not None:
+            for cls in _annotation_classes(obj.value, root, depth + 1):
+                if cls not in found:
+                    found.append(cls)
+            continue
+        if not getattr(obj, "is_class", False):
+            continue
+        if obj.path not in found:
+            found.append(obj.path)
+    return found
+
+
+def _type_info(root: Any, aliases: dict[str, list[str]]) -> dict[str, Any]:
+    """What the code scan needs to follow variables: which package functions return which package classes.
+
+    Returns:
+        {"return_types": {function path as users write it: [class paths]},
+        "classes": {class path: {"paths": [ways users can name it],
+        "members": [its public member names]}}}. Methods are listed under
+        each public name of their class, so "pandas.DataFrame.copy" is
+        there as well as "pandas.core.frame.DataFrame.copy".
+    """
+    returns: dict[str, list[str]] = {}
+    classes: dict[str, dict[str, Any]] = {}
+    class_paths: dict[str, list[str]] = {}
+
+    def paths_of(path: str) -> list[str]:
+        if path not in class_paths:
+            class_paths[path] = _public_paths(path, aliases) or [path]
+        return class_paths[path]
+
+    for member, is_alias in _walk(root):
+        if is_alias or len(returns) >= MAX_RETURN_TYPES:
+            continue
+        try:
+            if not member.is_function or _is_private_path(member.path):
+                continue
+            annotations = [member.returns] if member.returns is not None else []
+            annotations += [o.returns for o in (getattr(member, "overloads", None) or []) if o.returns is not None]
+            parent = member.parent
+        except Exception:  # noqa: BLE001
+            continue
+        found: list[str] = []
+        for annotation in annotations:
+            if str(annotation) == "Self" and getattr(parent, "is_class", False):
+                candidates = [parent.path]
+            else:
+                candidates = _annotation_classes(annotation, root)
+            for candidate in candidates:
+                if candidate not in found:
+                    found.append(candidate)
+        if not found:
+            continue
+        if getattr(parent, "is_class", False):
+            names = [f"{p}.{member.name}" for p in paths_of(parent.path)]
+        else:
+            names = _public_paths(member.path, aliases) or [member.path]
+        for name in names:
+            returns[name] = found
+        for cls in found:
+            if cls in classes:
+                continue
+            obj = _lookup(root, cls)
+            try:
+                members = sorted(n for n in obj.all_members if not n.startswith("_")) if obj is not None else []
+            except Exception:  # noqa: BLE001
+                members = []
+            classes[cls] = {"paths": paths_of(cls), "members": members}
+    return {"return_types": returns, "classes": classes}
+
+
 def compare(request: dict[str, Any]) -> dict[str, Any]:
     """Load both versions of each module and collect the changes; see the module docstring for the request."""
     handler = _CountingHandler()
@@ -497,6 +620,7 @@ def compare(request: dict[str, Any]) -> dict[str, Any]:
     changes: list[dict[str, Any]] = []
     errors: list[str] = []
     compared: list[str] = []
+    type_info: dict[str, Any] = {"return_types": {}, "classes": {}}
     for module in request.get("modules", []):
         try:
             old_root = _from_dump(dumps_old[module]) if module in dumps_old else _load(
@@ -526,6 +650,9 @@ def compare(request: dict[str, Any]) -> dict[str, Any]:
         try:
             changes.extend(_compare_module(old_root, new_root))
             compared.append(module)
+            info = _type_info(old_root, _alias_map(old_root))
+            type_info["return_types"].update(info["return_types"])
+            type_info["classes"].update(info["classes"])
         except Exception as exc:  # noqa: BLE001
             errors.append(f"comparing {module} failed: {type(exc).__name__}: {exc}"[:300])
         if len(changes) >= MAX_CHANGES:
@@ -535,6 +662,7 @@ def compare(request: dict[str, Any]) -> dict[str, Any]:
         "changes": changes[:MAX_CHANGES],
         "truncated": len(changes) >= MAX_CHANGES,
         "compared_modules": compared,
+        "type_info": type_info,
         "errors": errors,
         "griffe_warning_count": handler.count,
         "griffe_warning_samples": handler.samples,
