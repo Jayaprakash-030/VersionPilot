@@ -12,8 +12,9 @@ local-folder scan.
 from __future__ import annotations
 
 import hashlib
+from urllib.error import HTTPError, URLError
 
-from .dependency_freshness import DependencyFreshnessError, count_outdated_dependencies
+from .dependency_freshness import DependencyFreshnessError, check_dependency_freshness
 from .dependency_parser import DependencyParserError, fetch_dependencies
 from .github_client import (
     GitHubClientError,
@@ -27,6 +28,7 @@ from .risk_scoring import (
     load_scoring_config,
     risk_level_from_score,
 )
+from .retry import RetryError
 from .vulnerability_scanner import VulnerabilityScannerError, fetch_security_metrics
 
 
@@ -114,17 +116,71 @@ _CRITICAL_STEPS = frozenset(
 )
 
 
-def determine_risk_level(health_score: float, failed_steps: list[str]) -> str:
+def determine_risk_level(
+    health_score: float,
+    failed_steps: list[str],
+    security_metrics: SecurityMetrics | dict | None = None,
+) -> str:
     """Pick the risk label, or "Unknown" when a key data-collection step failed.
 
     If any step in _CRITICAL_STEPS (GitHub data, dependency parsing,
     freshness, vulnerability scan, or the whole V1 pipeline) is in
     ``failed_steps``, the score is not trusted and "Unknown" is returned.
-    Otherwise it uses risk_scoring.risk_level_from_score.
+    Otherwise it uses risk_scoring.risk_level_from_score, except that any
+    critical or high vulnerability in ``security_metrics`` makes the risk at
+    least "Medium", however good the rest of the score is.
     """
     if _CRITICAL_STEPS & set(failed_steps):
         return "Unknown"
-    return risk_level_from_score(health_score)
+    level = risk_level_from_score(health_score)
+    if level == "Low" and has_serious_vulnerabilities(security_metrics):
+        return "Medium"
+    return level
+
+
+def has_serious_vulnerabilities(security_metrics: SecurityMetrics | dict | None) -> bool:
+    """Return True when the vulnerability counts include any critical or high one."""
+    if security_metrics is None:
+        return False
+    if isinstance(security_metrics, dict):
+        critical = security_metrics.get("critical") or 0
+        high = security_metrics.get("high") or 0
+    else:
+        critical, high = security_metrics.critical, security_metrics.high
+    return critical > 0 or high > 0
+
+
+# Highest confidence a result may claim when its risk level is "Unknown".
+UNKNOWN_RISK_MAX_CONFIDENCE = 0.5
+
+
+def cap_confidence(confidence_score: float, risk_level: str) -> float:
+    """Keep the confidence at or below UNKNOWN_RISK_MAX_CONFIDENCE when the risk is "Unknown"."""
+    if risk_level == "Unknown":
+        return min(confidence_score, UNKNOWN_RISK_MAX_CONFIDENCE)
+    return confidence_score
+
+
+def is_transient_error(exc: BaseException | None) -> bool:
+    """Return True when an error, or one it was raised from, is a passing network problem.
+
+    A timeout, a dropped connection, HTTP 429 (rate limited) or a 5xx
+    server error can go away on a later try. A 404, a 403, a bad URL or a
+    reply that could not be parsed will not, so a retry would only repeat
+    the same answer.
+    """
+    seen: set[int] = set()
+    while exc is not None and id(exc) not in seen:
+        seen.add(id(exc))
+        if isinstance(exc, HTTPError):
+            if exc.code == 429 or 500 <= exc.code <= 599:
+                return True
+        elif isinstance(exc, (URLError, TimeoutError, ConnectionError)):
+            return True
+        if isinstance(exc, RetryError) and exc.__cause__ is None:
+            return False
+        exc = exc.__cause__ or exc.__context__
+    return False
 
 
 def compute_data_quality(
@@ -206,7 +262,7 @@ def _invalid_url_report(repo_url: str, config, reason: str) -> HealthReport:
         repo_url=repo_url,
         config_version=config.version,
         health_score=health_score,
-        risk_level=determine_risk_level(health_score, failed_steps),
+        risk_level="Unknown",
         breakdown=breakdown,
         repo_metrics=repo_metrics,
         dependency_metrics=dependency_metrics,
@@ -214,7 +270,7 @@ def _invalid_url_report(repo_url: str, config, reason: str) -> HealthReport:
         failed_steps=failed_steps,
         failed_reasons=failed_reasons,
         data_completeness=data_completeness,
-        confidence_score=confidence_score,
+        confidence_score=cap_confidence(confidence_score, "Unknown"),
         permanent_failure=True,
     )
 
@@ -243,7 +299,11 @@ def run_pipeline(
     (for the GitHub and dependency steps, with no network calls) instead of
     raising, so the caller always gets a report back. That case, and GitHub
     saying the repository does not exist, set ``permanent_failure`` so callers
-    know a retry will not help.
+    know a retry will not help. Steps that failed on a passing network problem
+    (a timeout, a dropped connection, a rate limit or a server error) are also
+    listed in ``transient_failed_steps``; those are the only ones a retry can
+    fix. When PyPI answers for none of the pinned dependencies, freshness is
+    recorded as failed rather than counted as "none outdated".
 
     Raises:
         ValueError or FileNotFoundError: If the scoring config cannot be loaded.
@@ -251,6 +311,7 @@ def run_pipeline(
     config = load_scoring_config(config_path)
     failed_steps = []
     failed_reasons: dict[str, str] = {}
+    transient_failed_steps: list[str] = []
     permanent_failure = False
 
     try:
@@ -265,6 +326,8 @@ def run_pipeline(
         permanent_failure = isinstance(exc, GitHubRepoNotFoundError)
         failed_steps.append("github_data_collector")
         failed_reasons["github_data_collector"] = str(exc)
+        if is_transient_error(exc):
+            transient_failed_steps.append("github_data_collector")
         repo_metrics = RepoMetrics(
             stars=0,
             forks=0,
@@ -277,14 +340,26 @@ def run_pipeline(
     try:
         dependencies = fetch_dependencies(repo_url)
         try:
-            outdated_dependencies = count_outdated_dependencies(
+            freshness_rows = check_dependency_freshness(
                 dependencies,
                 include_gap_levels=config.include_gap_levels,
             )
         except DependencyFreshnessError as exc:
             failed_steps.append("dependency_freshness")
             failed_reasons["dependency_freshness"] = str(exc)
-            outdated_dependencies = 0
+            if is_transient_error(exc):
+                transient_failed_steps.append("dependency_freshness")
+            freshness_rows = []
+        outdated_dependencies = sum(1 for row in freshness_rows if row.get("outdated"))
+        # Same rule as the local-folder scan: when PyPI answered for none of
+        # the pinned packages, nothing is known about freshness.
+        pinned = [row for row in freshness_rows if row.get("status") != "unpinned"]
+        if pinned and all(row.get("status") == "lookup_failed" for row in pinned):
+            failed_steps.append("dependency_freshness")
+            failed_reasons["dependency_freshness"] = (
+                "PyPI lookup failed for every pinned dependency"
+            )
+            transient_failed_steps.append("dependency_freshness")
 
         dependency_metrics = DependencyMetrics(
             total_dependencies=len(dependencies),
@@ -293,6 +368,8 @@ def run_pipeline(
     except (DependencyParserError, GitHubClientError) as exc:
         failed_steps.append("dependency_parser")
         failed_reasons["dependency_parser"] = str(exc)
+        if is_transient_error(exc):
+            transient_failed_steps.append("dependency_parser")
         dependencies = []
         dependency_metrics = DependencyMetrics(
             total_dependencies=0, outdated_dependencies=0
@@ -303,6 +380,8 @@ def run_pipeline(
     except VulnerabilityScannerError as exc:
         failed_steps.append("vulnerability_scanner")
         failed_reasons["vulnerability_scanner"] = str(exc)
+        if is_transient_error(exc):
+            transient_failed_steps.append("vulnerability_scanner")
         security_metrics = SecurityMetrics(critical=0, high=0, medium=0, low=0)
 
     activity_score = compute_activity_score(repo_metrics)
@@ -316,6 +395,8 @@ def run_pipeline(
         config=config,
     )
     data_completeness, confidence_score = compute_data_quality(failed_steps)
+    risk_level = determine_risk_level(health_score, failed_steps, security_metrics)
+    confidence_score = cap_confidence(confidence_score, risk_level)
 
     run_id = build_run_id(repo_url=repo_url, config_version=config.version)
 
@@ -324,7 +405,7 @@ def run_pipeline(
         repo_url=repo_url,
         config_version=config.version,
         health_score=health_score,
-        risk_level=determine_risk_level(health_score, failed_steps),
+        risk_level=risk_level,
         breakdown=breakdown,
         repo_metrics=repo_metrics,
         dependency_metrics=dependency_metrics,
@@ -334,4 +415,5 @@ def run_pipeline(
         data_completeness=data_completeness,
         confidence_score=confidence_score,
         permanent_failure=permanent_failure,
+        transient_failed_steps=transient_failed_steps,
     )

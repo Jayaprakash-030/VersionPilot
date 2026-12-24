@@ -8,7 +8,7 @@ HealthReport that the CLI and agents turn into output.
 
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from typing import Any, Dict, List
 
 
@@ -125,6 +125,9 @@ class HealthReport:
         permanent_failure: True when running again cannot help, because the
             URL is not a GitHub repository link or GitHub says the repository
             does not exist (or is private).
+        transient_failed_steps: The failed steps whose error was a passing
+            network problem (timeout, dropped connection, rate limit or
+            server error), so running again could help.
     """
     run_id: str
     repo_url: str
@@ -140,6 +143,7 @@ class HealthReport:
     data_completeness: float
     confidence_score: float
     permanent_failure: bool = False
+    transient_failed_steps: List[str] = field(default_factory=list)
 
     def to_dict(self) -> Dict[str, Any]:
         """Turn this report, nested records included, into a plain dictionary for JSON output."""
