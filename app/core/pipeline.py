@@ -15,7 +15,7 @@ import hashlib
 
 from .dependency_freshness import DependencyFreshnessError, count_outdated_dependencies
 from .dependency_parser import DependencyParserError, fetch_dependencies
-from .github_client import GitHubClientError, fetch_repo_metrics
+from .github_client import GitHubClientError, fetch_repo_metrics, parse_repo_url
 from .models import DependencyMetrics, HealthReport, RepoMetrics, SecurityMetrics
 from .risk_scoring import (
     compute_health_score,
@@ -169,6 +169,49 @@ def compute_data_quality(
     return data_completeness, confidence_score
 
 
+def _invalid_url_report(repo_url: str, config, reason: str) -> HealthReport:
+    """Build the report for a URL that is not a GitHub repository link.
+
+    Nothing is fetched. The GitHub and dependency steps are recorded as failed
+    with the URL problem as the reason, every metric is zero, and the risk
+    level comes from determine_risk_level like any other run with failures.
+    """
+    failed_steps = ["github_data_collector", "dependency_parser"]
+    failed_reasons = {step: reason for step in failed_steps}
+    repo_metrics = RepoMetrics(
+        stars=0,
+        forks=0,
+        last_commit_days=0,
+        last_release_days=None,
+        open_issues=0,
+        closed_issues=0,
+    )
+    dependency_metrics = DependencyMetrics(total_dependencies=0, outdated_dependencies=0)
+    security_metrics = SecurityMetrics(critical=0, high=0, medium=0, low=0)
+    health_score, breakdown = compute_health_score(
+        activity_score=compute_activity_score(repo_metrics),
+        dependency_score=compute_dependency_score(dependency_metrics),
+        security_score=compute_security_score(security_metrics),
+        config=config,
+    )
+    data_completeness, confidence_score = compute_data_quality(failed_steps)
+    return HealthReport(
+        run_id=build_run_id(repo_url=repo_url, config_version=config.version),
+        repo_url=repo_url,
+        config_version=config.version,
+        health_score=health_score,
+        risk_level=determine_risk_level(health_score, failed_steps),
+        breakdown=breakdown,
+        repo_metrics=repo_metrics,
+        dependency_metrics=dependency_metrics,
+        security_metrics=security_metrics,
+        failed_steps=failed_steps,
+        failed_reasons=failed_reasons,
+        data_completeness=data_completeness,
+        confidence_score=confidence_score,
+    )
+
+
 def run_pipeline(
     repo_url: str, config_path: str = "config/scoring_v1.yaml"
 ) -> HealthReport:
@@ -189,15 +232,21 @@ def run_pipeline(
     Returns:
         The finished HealthReport.
 
+    A URL that is not a GitHub repository link is also recorded as a failure
+    (for the GitHub and dependency steps, with no network calls) instead of
+    raising, so the caller always gets a report back.
+
     Raises:
         ValueError or FileNotFoundError: If the scoring config cannot be loaded.
-        GitHubClientError: If the URL is not a valid GitHub URL. The GitHub
-            step records this as a failure, but the dependency step then hits
-            the same error and does not catch it, so it escapes the run.
     """
     config = load_scoring_config(config_path)
     failed_steps = []
     failed_reasons: dict[str, str] = {}
+
+    try:
+        parse_repo_url(repo_url)
+    except GitHubClientError as exc:
+        return _invalid_url_report(repo_url, config, str(exc))
 
     try:
         repo_metrics = fetch_repo_metrics(repo_url)
@@ -214,7 +263,6 @@ def run_pipeline(
         )
 
     try:
-        # breakpoint()
         dependencies = fetch_dependencies(repo_url)
         try:
             outdated_dependencies = count_outdated_dependencies(
@@ -230,7 +278,7 @@ def run_pipeline(
             total_dependencies=len(dependencies),
             outdated_dependencies=outdated_dependencies,
         )
-    except DependencyParserError as exc:
+    except (DependencyParserError, GitHubClientError) as exc:
         failed_steps.append("dependency_parser")
         failed_reasons["dependency_parser"] = str(exc)
         dependencies = []

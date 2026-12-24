@@ -38,15 +38,17 @@ def parse_args() -> argparse.Namespace:
     The arguments are: the target (a GitHub link or a local folder, default
     the current folder), ``--mode`` (basic or agent), ``--config`` (scoring
     config file), ``--repo-path`` (a local copy for code scans in agent
-    mode), ``--notes-file``, ``--output``, ``--force``, ``--json`` and
-    ``--debug``. Note that ``--notes-file`` is read here but not used
-    anywhere else in this file.
+    mode), ``--output``, ``--force``, ``--json`` and ``--debug``.
 
     Returns:
         The parsed arguments; the target is stored as ``repo_url``.
     """
     parser = argparse.ArgumentParser(
-        description="Deterministic AI Health Inspector (Step 1 scaffold)"
+        prog="versionpilot",
+        description=(
+            "VersionPilot: check a project's dependencies before an upgrade "
+            "and report what may break"
+        ),
     )
     parser.add_argument(
         "repo_url",
@@ -70,11 +72,6 @@ def parse_args() -> argparse.Namespace:
         "--repo-path",
         default="",
         help="Local repository path for code-level scans in agent mode",
-    )
-    parser.add_argument(
-        "--notes-file",
-        default="",
-        help="Local changelog/release-notes text file for breaking change analysis in agent mode",
     )
     parser.add_argument(
         "--output",
@@ -209,8 +206,9 @@ def main() -> None:
     not given, prints the saved report instead of running again. Agent mode
     runs the agent graph (run_graph), passing the config file path as its
     ``config_version``; if that raises an error it
-    falls back to the basic pipeline, and the basic report is then saved
-    under the "-agent" file name. Basic mode runs run_pipeline. The report is
+    falls back to the basic pipeline and saves that report under the basic
+    file name (or ``--output`` when given), so a later agent run does not
+    mistake it for a cached agent report. Basic mode runs run_pipeline. The report is
     written as JSON and either printed in full (``--json``) or summarized as
     health score and risk level. It calls sys.exit with an error code only
     when a local run fails; errors in the basic pipeline are not caught.
@@ -255,6 +253,8 @@ def main() -> None:
             if args.debug:
                 traceback.print_exc(file=sys.stderr)
             print("[VersionPilot] falling back to basic pipeline", file=sys.stderr)
+            if not args.output:
+                output_path = resolve_output_path(run_id, "", mode="basic")
             report = run_pipeline(repo_url=args.repo_url, config_path=args.config)
             payload = report.to_dict()
             health_score = report.health_score

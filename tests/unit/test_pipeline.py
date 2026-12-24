@@ -2,6 +2,11 @@ import unittest
 
 from app.core.models import RepoMetrics
 from app.core.pipeline import compute_activity_score, compute_data_quality, compute_dependency_score, compute_security_score
+import tempfile
+from pathlib import Path
+from unittest.mock import patch
+
+from app.core.pipeline import run_pipeline
 
 
 class TestPipelineActivityScore(unittest.TestCase):
@@ -134,6 +139,25 @@ class TestRunPipelineUnknownRisk(unittest.TestCase):
             report = run_pipeline("https://github.com/test/repo")
 
         self.assertEqual(report.risk_level, "Unknown")
+
+
+_CONFIG_PATH = Path(__file__).resolve().parents[2] / "config" / "scoring_v1.yaml"
+
+
+class TestPipelineInvalidUrl(unittest.TestCase):
+    def test_non_github_url_gives_failed_report_without_network_calls(self) -> None:
+        with patch("app.core.pipeline.fetch_repo_metrics") as mock_repo, \
+             patch("app.core.pipeline.fetch_dependencies") as mock_deps, \
+             patch("app.core.pipeline.fetch_security_metrics") as mock_sec:
+            report = run_pipeline("https://gitlab.com/org/repo", config_path=str(_CONFIG_PATH))
+        mock_repo.assert_not_called()
+        mock_deps.assert_not_called()
+        mock_sec.assert_not_called()
+        self.assertIn("github_data_collector", report.failed_steps)
+        self.assertIn("dependency_parser", report.failed_steps)
+        self.assertIn("GitHub URL", report.failed_reasons["github_data_collector"])
+        self.assertEqual(report.risk_level, "Unknown")
+        self.assertEqual(report.repo_url, "https://gitlab.com/org/repo")
 
 
 if __name__ == "__main__":

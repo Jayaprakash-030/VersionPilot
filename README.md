@@ -141,7 +141,6 @@ versionpilot https://github.com/psf/requests --mode agent --repo-path /path/to/r
 --mode basic|agent              # default: basic
 --config config/scoring_v1.yaml # scoring config (the bundled copy is used by default)
 --repo-path PATH                # local checkout for code-level scans in agent mode
---notes-file FILE               # local changelog or release notes for agent mode
 --output report.json            # default: artifacts/<run_id>.json
 --force                         # recompute even if the report already exists
 --json                          # print the report JSON to stdout
