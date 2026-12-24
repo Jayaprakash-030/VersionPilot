@@ -782,7 +782,7 @@ def compare_package_versions(
 # same pair is often asked about again (check_upgrade, then
 # get_breaking_changes). A result is reused only when it was made by the
 # same RESULT_FORMAT and griffe version, and never when inspection is on.
-RESULT_FORMAT = 4
+RESULT_FORMAT = 5
 
 
 def _griffe_version() -> str:

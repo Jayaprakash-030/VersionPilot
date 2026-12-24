@@ -38,10 +38,11 @@ Release notes are written by people and often leave things out. So VersionPilot 
 
 `_compare_module` in `_api_diff_worker.py` starts from `griffe.find_breaking_changes` and then cleans up what griffe reports:
 
-- **Private names are dropped:** anything defined at a path with a part starting with `_`, and the test folders some packages ship.
+- **Private names are dropped:** any path with a part starting with `_`, and the test folders some packages ship.
+- **Private files, public names:** many packages write a function in `pkg/_impl.py` and offer it as `pkg.func`. griffe reports a change there under the private path, or not at all, so `_offered_from_private` finds these functions and classes and reports their changed arguments under the names users import. A name counts as offered when no part of its path starts with `_` and its module's `__all__`, if there is one, lists it.
 - **Public paths:** a function defined in `pkg/impl.py` and also exported as `pkg.func` is reported under both names (`_public_paths`, up to 6).
 - **Moved, not removed:** a name that can still be imported from the old public place isn't reported (`_resolves`). numpy 2 moved `numpy.core` to `numpy._core`, but `np.sum` still works, so uses of `np.sum` aren't flagged. An old path that still works only through a forwarding module or a `deprecated` module becomes a low-severity deprecation instead of a removal.
-- **Hints for removed names** (`_hint_for_removed`): "looks renamed" when a new name of the same kind in the same place is similar enough, or "moved" when exactly one other place now has it.
+- **Hints for removed names** (`_hint_for_removed`, `_removed_aliases`): a hint is always a public name, never a private file. It says "looks renamed" when a new name of the same kind in the same place is similar enough, or "moved" when exactly one other place now has it.
 - **A class that lost a parent class:** uses of the class aren't flagged. Only the methods and attributes it got from that parent and no longer has are reported, as removed methods (`_lost_inherited_members`).
 - **Type information** (`_type_info`): which functions return which classes, and which members each class has. The scan uses it to follow variables.
 
@@ -75,7 +76,10 @@ Release notes are written by people and often leave things out. So VersionPilot 
 ## Limits
 
 - **Compiled modules** (`.so`, `.pyd`) with no type stubs can't be read, so the result is `partial` and names them. Compiled modules whose own name starts with `_` aren't mentioned.
-- **Changes inside private modules are missed,** even when the object is exported publicly. If `pkg.func` is defined in `pkg/_impl.py`, a changed argument, or a method removed from a class there, isn't reported. Only the public name disappearing is.
+- **Methods removed from a class written in a private file** aren't reported, only its changed arguments are. Most uses of such a method could only be matched by name, and trying it on the benchmark gave false alarms and nothing else.
+- **Names passed on from another package** aren't checked. Flask 1 let you write `from flask import Markup`, which it only imported from jinja2; its removal in Flask 3 isn't reported.
+- **A whole private module offered under a public name** (`from . import _impl as api`) isn't compared, only functions and classes are. Neither is code in a second top-level package with a private name: `pytest` keeps nearly everything in `_pytest`.
+- **Return types of functions in private files** aren't collected, so the scan can't follow a variable that holds what such a function returns.
 - **Names created at runtime**, for example by a module-level `__getattr__`, aren't visible. So removals of names an old version only served that way, such as `np.float` in numpy 1.24, are missed.
 - **APIs that still exist but warn** (`np.row_stack` in numpy 2.0, SQLAlchemy's `Query.get()`) look unchanged. Only the release notes can catch them.
 - **Behaviour changes** with the same name and arguments can't be seen.
@@ -90,4 +94,4 @@ Release notes are written by people and often leave things out. So VersionPilot 
 
 When you try a change on a GitHub URL, use `--mode agent --force`: basic mode doesn't compare versions there, and whole reports are also reused.
 
-**Tests:** `test_api_diff.py` (download, unpack, comparison), `test_scan_noise_fixes.py` (moved names, defaults, lost parents), `test_api_diff_integration.py` (all three modes). `tests/conftest.py` turns the comparison off for every other test; a test that needs it sets `VERSIONPILOT_API_DIFF=1` and serves small fake packages.
+**Tests:** `test_api_diff.py` (download, unpack, comparison), `test_api_diff_private_files.py` (private files, public names), `test_scan_noise_fixes.py` (moved names, defaults, lost parents), `test_api_diff_integration.py` (all three modes). `tests/conftest.py` turns the comparison off for every other test; a test that needs it sets `VERSIONPILOT_API_DIFF=1` and serves small fake packages.

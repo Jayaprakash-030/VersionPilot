@@ -49,7 +49,7 @@ Each page has the same parts: which files do the work, the steps in order, what 
 - Python only, from `requirements.txt` and `pyproject.toml`.
 - Changes described only in the release notes need an LLM: VersionPilot's own in agent mode, or the editor's in MCP mode.
 - A name that still works but behaves differently isn't caught, apart from changed default values, which are marked `possible`.
-- Names a package creates at runtime, compiled modules without type stubs, and changes inside a package's private modules can't be seen by the comparison.
+- Names a package creates at runtime, and compiled modules without type stubs, can't be seen by the comparison.
 - Methods are matched only when the object's class can be worked out, or when the method name is distinctive.
 
 What isn't built yet is listed in [AGENTS.md](../AGENTS.md#not-built-yet).

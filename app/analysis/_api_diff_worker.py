@@ -374,12 +374,13 @@ def _removed_aliases(old_root: Any, new_root: Any) -> list[tuple[str, str]]:
     lists them in __all__, but user code often imports them from there
     (pandas.DataFrame is really pandas.core.frame.DataFrame). An alias that
     is gone from its module in the new version is reported here, with the
-    object's path in the new version when it still exists.
+    public path in the new version when it still has one.
 
     Returns:
         (alias path, where the object is now or "") pairs.
     """
     top = old_root.path.split(".")[0]
+    new_aliases = _alias_map(new_root)
     defined = _defined_names(new_root)
     found: list[tuple[str, str]] = []
     for member, is_alias in _walk(old_root):
@@ -404,8 +405,11 @@ def _removed_aliases(old_root: Any, new_root: Any) -> list[tuple[str, str]]:
             continue
         if _resolves(new_root, path) or _served_by_getattr(new_root, path, defined):
             continue
-        now = target if _lookup(new_root, target) is not None else ""
-        found.append((path, now))
+        # Suggest a name people can import, never the private file it is written in.
+        now = [] if _lookup(new_root, target) is None else (
+            [target] if not _is_private_path(target) else _public_paths(target, new_aliases)
+        )
+        found.append((path, now[0] if now else ""))
     return found
 
 
@@ -515,6 +519,128 @@ def _lost_inherited_members(
     return sorted(lost)
 
 
+def _hidden_by_all(module: Any, name: str) -> bool:
+    """True when a module lists its public names in ``__all__`` and ``name`` is not one of them.
+
+    A list griffe could not read in full (``__all__ = [...] + other.__all__``)
+    hides nothing, since the name may be in the part it could not read.
+    """
+    try:
+        exports = module.exports
+        if not exports or any(not isinstance(e, str) for e in exports):
+            return False
+        return name not in exports
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _final(root: Any, path: str) -> Any | None:
+    """The function, class or other object a path leads to, with every import on the way followed, or None."""
+    obj = _lookup(root, path)
+    try:
+        return obj.final_target if obj is not None and obj.is_alias else obj
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _offered_from_private(old_root: Any, new_root: Any) -> list[tuple[list[str], Any, Any]]:
+    """Find functions and classes that users import from a public place but that are written in a private file.
+
+    ``pkg/__init__.py`` often holds only ``from ._impl import read``. griffe
+    skips such a name unless ``__all__`` lists it, and otherwise reports its
+    changes under ``pkg._impl.read``, a name nobody uses. So these objects
+    are compared separately, under their public names. A name counts as
+    public when no part of its path starts with "_" and its module's
+    ``__all__``, if there is one, lists it. Objects that stay in public
+    files in both versions are left to griffe's own walk.
+
+    Returns:
+        (public names, shortest first; the old object; the new object) for
+        each object that both versions offer under the same name.
+    """
+    names: dict[str, list[str]] = {}
+    for member, is_alias in _walk(old_root):
+        if not is_alias:
+            continue
+        try:
+            path = member.path
+            if _is_private_path(path) or not member.parent.is_module or _hidden_by_all(member.parent, member.name):
+                continue
+            target = member.final_target.path
+        except Exception:  # noqa: BLE001
+            continue  # imported from another package, or from somewhere griffe cannot follow
+        names.setdefault(target, []).append(path)
+
+    pairs: list[tuple[list[str], Any, Any]] = []
+    for target, paths in names.items():
+        paths.sort(key=lambda p: (p.count("."), p))
+        old_obj = _final(old_root, paths[0])
+        still = [(p, obj) for p in paths if (obj := _final(new_root, p)) is not None]
+        if old_obj is None or not still:
+            continue  # gone from every public place: _removed_aliases reports it
+        new_obj = still[0][1]
+        if not (_is_private_path(target) or _is_private_path(new_obj.path)):
+            continue
+        if not (old_obj.is_function or old_obj.is_class):
+            continue
+        same = [p for p, obj in still if obj.path == new_obj.path]
+        pairs.append((same[:MAX_PUBLIC_PATHS], old_obj, new_obj))
+    return pairs
+
+
+def _member_name(obj: Any, owner: Any) -> str:
+    """How to reach ``obj`` from ``owner``: "" for the owner itself, "append" or "Inner.run" for something in a class.
+
+    A member a class inherits is named as if it were its own.
+    """
+    if obj.path == owner.path:
+        return ""
+    if obj.path.startswith(owner.path + "."):
+        return obj.path[len(owner.path) + 1:]
+    return obj.name
+
+
+def _breakages(old_root: Any, new_root: Any):
+    """Yield (breakage, path, public paths) for every change griffe finds that user code can meet.
+
+    First griffe's own walk of the package, then the changed arguments of the
+    objects from _offered_from_private, under their public names. Anything
+    with no public name is left out.
+    """
+    for breakage in griffe.find_breaking_changes(old_root, new_root):
+        try:
+            path = breakage.obj.path
+        except Exception:  # noqa: BLE001
+            continue
+        if not _is_private_path(path):
+            yield breakage, path, None
+
+    for names, old_obj, new_obj in _offered_from_private(old_root, new_root):
+        # griffe compares the members of two modules, so each pair goes into
+        # two empty ones. The objects themselves are not moved or changed.
+        old_box, new_box = griffe.Module("old"), griffe.Module("new")
+        old_box.members["it"], new_box.members["it"] = old_obj, new_obj
+        was_public, old_obj.public = old_obj.public, True
+        try:
+            found = list(griffe.find_breaking_changes(old_box, new_box))
+        except Exception:  # noqa: BLE001 - one odd object must not lose the rest
+            continue
+        finally:
+            old_obj.public = was_public
+        for breakage in found:
+            # Only arguments: a method removed from such a class would mostly
+            # be matched by its name alone, on objects of any other class.
+            if not breakage.kind.name.startswith("PARAMETER_"):
+                continue
+            try:
+                rest = _member_name(breakage.obj, new_obj)
+            except Exception:  # noqa: BLE001
+                continue
+            paths = [f"{name}.{rest}" if rest else name for name in names]
+            if not _is_private_path(paths[0]):
+                yield breakage, paths[0], paths
+
+
 def _compare_module(old_root: Any, new_root: Any) -> list[dict[str, Any]]:
     """List every change between two versions of one top-level module as plain dicts."""
     aliases = _alias_map(old_root)
@@ -523,16 +649,13 @@ def _compare_module(old_root: Any, new_root: Any) -> list[dict[str, Any]]:
     changes: list[dict[str, Any]] = []
     seen: set[tuple[str, str, str]] = set()
     lost_members: list[dict[str, Any]] = []
+    # Added last: one package can have thousands, and they must not push
+    # removed names out of the capped list.
+    from_private: list[dict[str, Any]] = []
 
-    for breakage in griffe.find_breaking_changes(old_root, new_root):
+    for breakage, path, offered in _breakages(old_root, new_root):
         kind = breakage.kind.name
         if kind not in SEVERITY:
-            continue
-        try:
-            path = breakage.obj.path
-        except Exception:  # noqa: BLE001
-            continue
-        if _is_private_path(path):
             continue
         change: dict[str, Any] = {"kind": kind, "severity": SEVERITY[kind]}
         if kind.startswith("PARAMETER_"):
@@ -547,7 +670,9 @@ def _compare_module(old_root: Any, new_root: Any) -> list[dict[str, Any]]:
                 object_kind="function",
                 call_check=check,
                 description=_describe(kind, target, check),
-                public_paths=_public_paths(target, aliases),
+                public_paths=(
+                    [_call_target(p, None) for p in offered] if offered else _public_paths(target, aliases)
+                ),
             )
             key = (kind, target, check["param"])
         else:
@@ -625,7 +750,7 @@ def _compare_module(old_root: Any, new_root: Any) -> list[dict[str, Any]]:
         if key in seen:
             continue
         seen.add(key)
-        changes.append(change)
+        (from_private if offered else changes).append(change)
         if len(changes) >= MAX_CHANGES:
             return changes
 
@@ -655,7 +780,7 @@ def _compare_module(old_root: Any, new_root: Any) -> list[dict[str, Any]]:
         changes.append(change)
         if len(changes) >= MAX_CHANGES:
             break
-    return changes
+    return changes + from_private[: MAX_CHANGES - len(changes)]
 
 
 MAX_RETURN_TYPES = 20_000
