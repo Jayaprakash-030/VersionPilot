@@ -35,7 +35,7 @@ _MIGRATION_RESULT = {"status": "ok", "steps": []}
 def _mock_registry():
     registry = MagicMock()
     registry.run_v1_pipeline.return_value = _PIPELINE_RESULT
-    registry.fetch_dependency_names.return_value = _DEP_NAMES_RESULT
+    registry.list_dependencies.return_value = _DEP_NAMES_RESULT
     registry.fetch_dependency_release_notes.return_value = _RELEASE_NOTES_RESULT
     registry.scan_deprecated_apis.return_value = _SCAN_RESULT
     registry.analyze_changelog.return_value = _CHANGELOG_RESULT
@@ -50,7 +50,6 @@ def mock_externals(monkeypatch):
     with (
         patch("app.agents.evidence_node.ToolRegistry", return_value=_mock_registry()),
         patch("app.agents.evidence_node.RulesExtractor", return_value=MagicMock(build_rules_dict=MagicMock(return_value={}))),
-        patch("app.agents.planner_node.LLMClient.is_available", return_value=False),
         patch("app.agents.critic_node.LLMClient.is_available", return_value=False),
     ):
         yield
@@ -59,7 +58,7 @@ def mock_externals(monkeypatch):
 def test_all_nodes_logged_to_trace():
     result = run_graph("https://github.com/psf/requests")
     nodes = [entry["node"] for entry in result["agent_trace"]]
-    assert "planner" in nodes
+    assert "planner" not in nodes
     assert "evidence" in nodes
     assert "scoring" in nodes
     assert "critic" in nodes

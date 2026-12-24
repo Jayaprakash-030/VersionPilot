@@ -16,6 +16,10 @@ import json
 from app.agents.state import VersionPilotState
 from app.agents.llm_client import LLMClient, merge_llm_usage
 
+# The risk labels the scoring node can produce (see app/core/risk_scoring.py
+# and app/core/pipeline.determine_risk_level), compared in lower case.
+RISK_LABELS = ("low", "medium", "high", "unknown")
+
 _SYSTEM_PROMPT = """\
 You are a dependency health report critic. Your job is to validate that the analysis
 results are internally consistent and not suspicious. Return JSON only — no explanation.
@@ -25,6 +29,9 @@ Output format:
   "passed": true or false,
   "feedback": "short explanation of any issues found, or empty string if passed"
 }
+
+risk_level is always one of "Low", "Medium", "High" or "Unknown". "Unknown" means a key
+data collection step failed, so the score was not trusted; it is not a red flag by itself.
 
 Check for these red flags:
 - High health score (>80) but one or more data collection steps failed — the score is
@@ -44,8 +51,9 @@ def _deterministic_check(state: VersionPilotState) -> tuple[bool, str]:
     1. Health score above 80 while any data-collection step failed.
     2. Dependency parsing (or the whole V1 pipeline) failed, zero
        dependencies were counted, yet the dependency score is 100 or more.
-    3. Any critical or high vulnerabilities while the risk label is "low"
-       (or "healthy", a label the scoring code never produces).
+    3. Any critical or high vulnerabilities while the risk label is "Low"
+       (compared in lower case; the scoring code only produces Low,
+       Medium, High and Unknown, listed in RISK_LABELS).
 
     Returns:
         A pair (passed, feedback): True and "" when all checks pass, else
@@ -82,7 +90,7 @@ def _deterministic_check(state: VersionPilotState) -> tuple[bool, str]:
     critical_vulns = security_metrics.get("critical", 0)
     high_vulns = security_metrics.get("high", 0)
     risk_level = str(state.get("risk_level", "")).lower()
-    if (critical_vulns > 0 or high_vulns > 0) and risk_level in ("low", "healthy"):
+    if (critical_vulns > 0 or high_vulns > 0) and risk_level == "low":
         return (
             False,
             f"Low risk level '{risk_level}' despite {critical_vulns} critical and {high_vulns} high vulnerabilities",

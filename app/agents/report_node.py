@@ -3,15 +3,17 @@
 In LangGraph (a library for wiring the steps of an AI workflow into a graph), a
 node is one step and the state is the shared dictionary every node reads and
 updates. This node runs after the critic passes, or after the retry limit is
-reached. It asks an LLM (large language model) for a written summary, but
-fills every factual field (score, findings, recommendations, data quality)
-from the state itself so the LLM cannot change them. It writes final_report.
+reached. It asks an LLM (large language model) to write the report, then keeps
+each LLM field only if it is well formed and backed by the evidence in the
+state, and fills any other field from the non-LLM template. The numbers (score,
+risk label, data quality) always come from the state. It writes final_report.
 Main entry point: report_node; _template_report builds the non-LLM version.
 """
 
 from __future__ import annotations
 
 import json
+import re
 
 from app.agents.state import VersionPilotState
 from app.agents.llm_client import LLMClient, merge_llm_usage
@@ -55,6 +57,130 @@ Rules:
 - If there are no unverified release-note hints, upstream_breaking_change_hints must be [].
 - health_score and risk_level must be passed through exactly as given.
 """
+
+
+_LEVELS = {"high", "medium", "low"}
+
+# Report fields the LLM may write; every other field comes from the state.
+LLM_FIELDS = (
+    "summary",
+    "key_findings",
+    "migration_recommendations",
+    "upstream_breaking_change_hints",
+)
+
+
+def _norm(text: object) -> str:
+    """Lower-case the text and squash its whitespace, for loose matching."""
+    return re.sub(r"\s+", " ", str(text or "").casefold()).strip()
+
+
+def _well_formed(items: object, text_keys: tuple[str, ...], level_key: str) -> bool:
+    """Return True if items is a list of dicts whose text_keys are non-empty strings and whose level_key is high, medium or low."""
+    if not isinstance(items, list):
+        return False
+    for item in items:
+        if not isinstance(item, dict):
+            return False
+        for key in text_keys:
+            if not isinstance(item.get(key), str) or not item[key].strip():
+                return False
+        if str(item.get(level_key, "")).lower() not in _LEVELS:
+            return False
+    return True
+
+
+def _grounded_findings(items: list[dict], deprecated_findings: list[dict]) -> bool:
+    """Check the LLM's key findings against the deprecated-API findings in the state.
+
+    Every LLM finding must name a deprecated symbol or package that the code
+    scan found, and every symbol the scan found must appear in some LLM
+    finding, so the LLM can reword and regroup findings but cannot invent or
+    drop any.
+    """
+    symbols = {_norm(f.get("symbol")) for f in deprecated_findings if f.get("symbol")}
+    packages = {_norm(f.get("package")) for f in deprecated_findings if f.get("package")}
+    names = symbols | packages
+    blobs = [_norm(f"{item['finding']} {item['evidence']}") for item in items]
+    for blob in blobs:
+        if not any(name in blob for name in names):
+            return False
+    return all(any(symbol in blob for blob in blobs) for symbol in symbols)
+
+
+def _action_matches(candidate: str, allowed: str) -> bool:
+    """Return True if two action texts are equal or one contains the other, after _norm."""
+    candidate, allowed = _norm(candidate), _norm(allowed)
+    return bool(candidate) and bool(allowed) and (
+        candidate == allowed or candidate in allowed or allowed in candidate
+    )
+
+
+def _grounded_steps(items: list[dict], expected: list[dict]) -> bool:
+    """Check an LLM list of migration steps against the template's list built from the migration plan.
+
+    Each LLM item must match one expected item's action and name that
+    item's package in its reason, and every expected item must be matched,
+    so the LLM can reorder, reprioritise and explain the steps but cannot
+    invent or drop any.
+    """
+    covered = [False] * len(expected)
+    for item in items:
+        match = None
+        for index, step in enumerate(expected):
+            if _action_matches(item["action"], step["action"]):
+                match = index
+                break
+        if match is None:
+            return False
+        package = _norm(expected[match].get("package"))
+        if package and package not in _norm(item["reason"]):
+            return False
+        covered[match] = True
+    return all(covered)
+
+
+def _accepted_llm_fields(parsed: dict, state: VersionPilotState, deterministic: dict) -> dict:
+    """Return the LLM fields that are well formed and grounded, keyed by field name.
+
+    summary needs to be a non-empty string. key_findings must pass
+    _grounded_findings. migration_recommendations and
+    upstream_breaking_change_hints must pass _grounded_steps against the
+    template's lists. A field that fails is left out, so the caller uses the
+    template's version of it.
+    """
+    accepted: dict = {}
+    summary = parsed.get("summary")
+    if isinstance(summary, str) and summary.strip():
+        accepted["summary"] = summary
+
+    findings = parsed.get("key_findings")
+    if _well_formed(findings, ("finding", "evidence"), "severity") and _grounded_findings(
+        findings, state.get("deprecated_findings") or []
+    ):
+        accepted["key_findings"] = findings
+
+    plan_steps = (state.get("migration_plan") or {}).get("steps", [])
+    for field in ("migration_recommendations", "upstream_breaking_change_hints"):
+        items = parsed.get(field)
+        expected = [
+            {**item, "package": step.get("package", "")}
+            for item, step in _steps_with_items(plan_steps, deterministic[field])
+        ]
+        if _well_formed(items, ("action", "reason"), "priority") and _grounded_steps(
+            items, expected
+        ):
+            accepted[field] = items
+    return accepted
+
+
+def _steps_with_items(steps: list[dict], items: list[dict]) -> list[tuple[dict, dict]]:
+    """Pair each template item with the plan step it was built from, matched by action text."""
+    pairs = []
+    for item in items:
+        step = next((s for s in steps if s.get("action", "Review migration step") == item["action"]), {})
+        pairs.append((item, step))
+    return pairs
 
 
 def _deprecated_api_rules_source(state: VersionPilotState) -> str:
@@ -230,20 +356,25 @@ def _template_report(state: VersionPilotState, effective_risk: str | None = None
 
 
 def report_node(state: VersionPilotState) -> dict:
-    """Write the final report, using the LLM for the wording and the state for every fact.
+    """Write the final report, keeping the LLM's wording and lists wherever the evidence backs them.
 
     If the critic never passed, the risk label is replaced by "Unverified".
-    When an API key is set, the LLM gets all the evidence and must return
-    JSON with at least summary, key_findings and migration_recommendations;
-    otherwise, or on any error, _template_report is used. Then, in both
-    cases, run_id, health_score, key_findings, migration_recommendations,
-    upstream_breaking_change_hints, data_quality, risk_level and a "critic"
-    section (passed, feedback, retry_count) are overwritten from the state,
-    so in practice the LLM only contributes the summary text (and any extra
-    keys it adds). If the critic never passed, the summary is also replaced
-    by the template summary. If no deprecation rules were extracted, a
-    notice is added to the summary when missing. The telemetry is copied
-    into the report.
+    When an API key is set, the LLM gets all the evidence and must return a
+    JSON object. Each of its fields in LLM_FIELDS is then kept only if it
+    is well formed and grounded (see _accepted_llm_fields); any field that
+    is missing or fails falls back to the template's version, one field at
+    a time. With no key, an error or an answer that is not a JSON object,
+    the whole report comes from _template_report. In every case run_id,
+    health_score, risk_level, data_quality and a "critic" section (passed,
+    feedback, retry_count) come from the state, so the LLM cannot change
+    the numbers. If the critic never passed, the template summary is used,
+    so the text cannot contradict the "Unverified" label. If no deprecation
+    rules were extracted, a notice is added to the summary when missing.
+    The telemetry is copied into the report.
+
+    The agent_trace entry's status is "complete" when every LLM field was
+    kept, "partial" when some were, and "fallback" when none were; its
+    llm_fields lists the fields that came from the LLM.
 
     Reads state keys: risk_level, critic_passed, critic_feedback,
     retry_count, run_id, repo_url, health_score, breakdown,
@@ -258,9 +389,11 @@ def report_node(state: VersionPilotState) -> dict:
     """
     trace = list(state.get("agent_trace", []))
     telemetry = dict(state.get("telemetry") or {})
-    final_report = None
     critic_passed = state.get("critic_passed", True)
     effective_risk = state.get("risk_level", "unknown") if critic_passed else "Unverified"
+    deterministic = _template_report(state, effective_risk)
+    accepted: dict = {}
+    fallback_reason = "llm_unavailable"
 
     if LLMClient.is_available():
         try:
@@ -288,53 +421,38 @@ def report_node(state: VersionPilotState) -> dict:
             parsed = json.loads(raw)
             if not isinstance(parsed, dict):
                 raise ValueError(f"LLM returned non-object JSON: {type(parsed).__name__}")
-            if not isinstance(parsed.get("summary"), str):
-                raise ValueError("LLM report missing or invalid 'summary'")
-            if not isinstance(parsed.get("key_findings"), list):
-                raise ValueError("LLM report missing or invalid 'key_findings'")
-            if not isinstance(parsed.get("migration_recommendations"), list):
-                raise ValueError("LLM report missing or invalid 'migration_recommendations'")
-            if not isinstance(parsed.get("upstream_breaking_change_hints", []), list):
-                raise ValueError("LLM report missing or invalid 'upstream_breaking_change_hints'")
-            parsed.setdefault("upstream_breaking_change_hints", [])
-            final_report = parsed
-            trace.append({"node": "report", "status": "complete"})
+            accepted = _accepted_llm_fields(parsed, state, deterministic)
+            fallback_reason = "no_valid_llm_fields"
         except Exception:
-            final_report = None
+            accepted = {}
+            fallback_reason = "llm_error"
 
-    if final_report is None:
-        final_report = _template_report(state, effective_risk)
-        trace.append({"node": "report", "status": "fallback", "reason": "llm_unavailable_or_error"})
+    if not critic_passed:
+        accepted.pop("summary", None)
 
-    # Overwrite factual fields from state — LLM must not alter these
-    deterministic = _template_report(state, effective_risk)
+    final_report = dict(deterministic)
+    final_report.update(accepted)
+    llm_fields = [field for field in LLM_FIELDS if field in accepted]
+    if len(llm_fields) == len(LLM_FIELDS):
+        trace.append({"node": "report", "status": "complete", "llm_fields": llm_fields})
+    elif llm_fields:
+        trace.append({"node": "report", "status": "partial", "llm_fields": llm_fields})
+    else:
+        trace.append({"node": "report", "status": "fallback", "reason": fallback_reason})
+
+    # Numbers and data quality always come from the state
     final_report["run_id"] = state.get("run_id", "")
     final_report["health_score"] = state.get("health_score", 0.0)
-    final_report["key_findings"] = deterministic["key_findings"]
-    final_report["migration_recommendations"] = deterministic["migration_recommendations"]
-    final_report["upstream_breaking_change_hints"] = deterministic[
-        "upstream_breaking_change_hints"
-    ]
-    final_report["data_quality"] = {
-        "completeness": state.get("data_completeness", 0.0),
-        "confidence": state.get("confidence_score", 0.0),
-        "failed_steps": state.get("failed_steps") or [],
-        "migration_analysis_completeness": state.get("migration_analysis_completeness", 0.0),
-        "migration_analysis_failed_steps": state.get("migration_analysis_failed_steps") or [],
-        "deprecated_api_rules_source": _deprecated_api_rules_source(state),
-    }
-
-    # If the critic never passed, mark the result as unverified
+    final_report["risk_level"] = effective_risk
+    final_report["data_quality"] = deterministic["data_quality"]
     final_report["critic"] = {
         "passed": critic_passed,
         "feedback": state.get("critic_feedback", ""),
         "retry_count": state.get("retry_count", 0),
     }
-    final_report["risk_level"] = effective_risk
-    if not critic_passed:
-        final_report["summary"] = _template_report(state, effective_risk)["summary"]
-    elif notice := _rules_source_notice(state):
-        if notice.strip() not in final_report["summary"]:
+    if "summary" in accepted:
+        notice = _rules_source_notice(state)
+        if notice and notice.strip() not in final_report["summary"]:
             final_report["summary"] += notice
 
     final_report["telemetry"] = telemetry

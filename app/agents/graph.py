@@ -1,9 +1,9 @@
-"""Wires the six agent nodes into one LangGraph workflow and runs it for a repository.
+"""Wires the five agent nodes into one LangGraph workflow and runs it for a repository.
 
 LangGraph is a library for wiring the steps of an AI workflow into a graph; a
 node is one step, and the state is the shared dictionary every node reads and
-updates. The order is planner, evidence, scoring, critic, then either report
-(the end) or recovery, which loops back to scoring. Every node is timed. The
+updates. The order is evidence, scoring, critic, then either report (the end)
+or recovery, which loops back to evidence so the data is collected again. Every node is timed. The
 graph is built once when this file is imported. Main entry points: run_graph
 (used by the CLI in app/main.py) and build_graph.
 """
@@ -13,7 +13,6 @@ from langgraph.graph import END, START, StateGraph
 
 from app.agents.critic_node import critic_node
 from app.agents.evidence_node import evidence_node
-from app.agents.planner_node import planner_node
 from app.agents.recovery_node import recovery_node
 from app.agents.report_node import report_node
 from app.agents.scoring_node import scoring_node
@@ -25,12 +24,16 @@ from app.agents.state import VersionPilotState, create_initial_state
 # ---------------------------------------------------------------------------
 
 
+MAX_RETRIES = 2
+
+
 def should_retry_or_report(state: VersionPilotState) -> str:
-    """Choose the step after the critic: "report" if it passed or two retries are used up, else "recovery".
+    """Choose the step after the critic: "report" if it passed or the retries are used up, else "recovery".
 
     This is the graph's only branch point. Because the limit is
-    retry_count >= 2, the recovery loop can run at most twice before the
-    report is written anyway (marked unverified if the critic never passed).
+    retry_count >= MAX_RETRIES, the recovery loop can run at most twice
+    before the report is written anyway (marked unverified if the critic
+    never passed).
 
     Reads state keys: critic_passed, retry_count.
 
@@ -39,7 +42,7 @@ def should_retry_or_report(state: VersionPilotState) -> str:
     """
     if state.get("critic_passed"):
         return "report"
-    if state.get("retry_count", 0) >= 2:
+    if state.get("retry_count", 0) >= MAX_RETRIES:
         return "report"
     return "recovery"
 
@@ -58,8 +61,8 @@ def with_timing(node_name, function):
     def wrapped(state):
         """Run the node, then add its elapsed milliseconds to its timing entry.
 
-        Times add up when a node runs more than once (scoring and critic run
-        again after each recovery). Uses the node's own returned telemetry if
+        Times add up when a node runs more than once (evidence, scoring and
+        critic run again after each recovery). Uses the node's own returned telemetry if
         it sent one, otherwise the state's, and always returns telemetry.
         """
         t0 = time.perf_counter()
@@ -68,7 +71,7 @@ def with_timing(node_name, function):
 
         telemetry = dict(updates.get("telemetry") or state.get("telemetry") or {})
         timings = dict(telemetry.get("node_timings_ms") or {})
-        # If a node can run twice (critic→recovery→scoring), accumulate
+        # A node can run again after recovery, so accumulate
         timings[node_name] = timings.get(node_name, 0.0) + elapsed_ms
         telemetry["node_timings_ms"] = timings
         updates["telemetry"] = telemetry
@@ -83,12 +86,11 @@ def with_timing(node_name, function):
 
 
 def build_graph() -> StateGraph:
-    """Assemble the six nodes and their connections, then compile them into a runnable graph.
+    """Assemble the five nodes and their connections, then compile them into a runnable graph.
 
-    Edges: start to planner, planner to evidence, evidence to scoring, scoring
-    to critic, critic to report or recovery (decided by
-    should_retry_or_report), recovery back to scoring, and report to the end.
-    Each node is wrapped by with_timing.
+    Edges: start to evidence, evidence to scoring, scoring to critic, critic
+    to report or recovery (decided by should_retry_or_report), recovery back
+    to evidence, and report to the end. Each node is wrapped by with_timing.
 
     Returns:
         The compiled graph, ready for .invoke(state). (The type hint says
@@ -96,15 +98,13 @@ def build_graph() -> StateGraph:
     """
     graph = StateGraph(VersionPilotState)
 
-    graph.add_node("planner", with_timing("planner", planner_node))
     graph.add_node("evidence", with_timing("evidence", evidence_node))
     graph.add_node("scoring", with_timing("scoring", scoring_node))
     graph.add_node("critic", with_timing("critic", critic_node))
     graph.add_node("recovery", with_timing("recovery", recovery_node))
     graph.add_node("report", with_timing("report", report_node))
 
-    graph.add_edge(START, "planner")
-    graph.add_edge("planner", "evidence")
+    graph.add_edge(START, "evidence")
     graph.add_edge("evidence", "scoring")
     graph.add_edge("scoring", "critic")
     graph.add_conditional_edges(
@@ -115,7 +115,7 @@ def build_graph() -> StateGraph:
             "recovery": "recovery",
         },
     )
-    graph.add_edge("recovery", "scoring")
+    graph.add_edge("recovery", "evidence")
     graph.add_edge("report", END)
 
     return graph.compile()

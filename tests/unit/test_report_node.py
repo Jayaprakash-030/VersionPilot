@@ -37,6 +37,58 @@ def _canned_report(health_score=72.0, risk_level="medium"):
     }
 
 
+_PLAN_STEPS = [
+    {
+        "action": "Replace deprecated usage of `flask.ext` with `flask_sqlalchemy` (at app.py:10)",
+        "type": "deprecated_api_replacement",
+        "package": "flask",
+        "severity": "high",
+        "confidence": "ast_scan",
+        "occurrence_count": 1,
+    },
+    {
+        "action": "Removed support for Python 3.9",
+        "type": "breaking_change_review",
+        "package": "urllib3",
+        "severity": "high",
+        "confidence": "regex_heuristic",
+    },
+]
+
+
+def _grounded_state(**kwargs):
+    """A state with one deprecated finding and a plan with one verified step and one hint."""
+    state = _state(
+        critic_passed=True,
+        deprecated_findings=[
+            {"symbol": "flask.ext", "file_path": "app.py", "line": 10,
+             "package": "flask", "severity": "high"},
+        ],
+        migration_plan={"steps": [dict(step) for step in _PLAN_STEPS]},
+    )
+    state.update(kwargs)
+    return state
+
+
+def _grounded_llm_report():
+    """An LLM answer that rewords the grounded state's findings and steps without inventing any."""
+    return {
+        "summary": "One removed Flask import needs replacing before the upgrade.",
+        "key_findings": [
+            {"finding": "app.py still imports flask.ext, which Flask 1.0 removed",
+             "evidence": "package=flask, 1 occurrence at app.py:10", "severity": "high"},
+        ],
+        "migration_recommendations": [
+            {"action": _PLAN_STEPS[0]["action"], "priority": "high",
+             "reason": "flask removed flask.ext; found by the code scan"},
+        ],
+        "upstream_breaking_change_hints": [
+            {"action": "Removed support for Python 3.9", "priority": "low",
+             "reason": "urllib3 release notes; this project already needs 3.11"},
+        ],
+    }
+
+
 # ---------------------------------------------------------------------------
 # Template fallback (_template_report)
 # ---------------------------------------------------------------------------
@@ -251,13 +303,19 @@ class TestReportNodeLLM:
     @patch("app.agents.report_node.LLMClient")
     def test_llm_trace_records_complete(self, MockLLM, _mock_avail):
         mock_instance = MagicMock()
-        mock_instance.call.return_value = json.dumps(_canned_report())
+        mock_instance.call.return_value = json.dumps(_grounded_llm_report())
         MockLLM.return_value = mock_instance
 
-        state = _state()
+        state = _grounded_state()
         result = report_node(state)
-        statuses = [e.get("status") for e in result["agent_trace"] if e.get("node") == "report"]
-        assert "complete" in statuses
+        entries = [e for e in result["agent_trace"] if e.get("node") == "report"]
+        assert entries[-1]["status"] == "complete"
+        assert entries[-1]["llm_fields"] == [
+            "summary",
+            "key_findings",
+            "migration_recommendations",
+            "upstream_breaking_change_hints",
+        ]
 
     @patch("app.agents.report_node.LLMClient.is_available", return_value=True)
     @patch("app.agents.report_node.LLMClient")
@@ -410,3 +468,103 @@ class TestReportNodeLLM:
         assert "Invented recommendation" not in recs[0]["action"]
         assert len(hints) == 1
         assert "Python 3.9" in hints[0]["action"]
+
+
+# ---------------------------------------------------------------------------
+# report_node — keeping LLM fields one at a time
+# ---------------------------------------------------------------------------
+
+
+def _run_with_llm_answer(answer, state):
+    with patch("app.agents.report_node.LLMClient.is_available", return_value=True), \
+         patch("app.agents.report_node.LLMClient") as MockLLM:
+        MockLLM.return_value.call.return_value = json.dumps(answer)
+        return report_node(state)
+
+
+class TestReportNodeLLMFields:
+    def test_grounded_llm_fields_are_kept(self):
+        answer = _grounded_llm_report()
+        report = _run_with_llm_answer(answer, _grounded_state())["final_report"]
+        assert report["summary"] == answer["summary"]
+        assert report["key_findings"] == answer["key_findings"]
+        assert report["migration_recommendations"] == answer["migration_recommendations"]
+        assert report["upstream_breaking_change_hints"][0]["priority"] == "low"
+
+    def test_numbers_still_come_from_state(self):
+        answer = _grounded_llm_report()
+        answer["health_score"] = 99.0
+        answer["risk_level"] = "Low"
+        answer["data_quality"] = {"completeness": 1.0}
+        state = _grounded_state(health_score=41.0, risk_level="High", data_completeness=0.65)
+        report = _run_with_llm_answer(answer, state)["final_report"]
+        assert report["health_score"] == 41.0
+        assert report["risk_level"] == "High"
+        assert report["data_quality"]["completeness"] == 0.65
+
+    def test_ungrounded_finding_falls_back_alone(self):
+        answer = _grounded_llm_report()
+        answer["key_findings"] = [
+            {"finding": "requests.get is deprecated", "evidence": "package=requests",
+             "severity": "high"},
+        ]
+        result = _run_with_llm_answer(answer, _grounded_state())
+        report = result["final_report"]
+        assert "flask.ext" in report["key_findings"][0]["finding"]
+        assert report["summary"] == answer["summary"]
+        entry = [e for e in result["agent_trace"] if e.get("node") == "report"][-1]
+        assert entry["status"] == "partial"
+        assert "key_findings" not in entry["llm_fields"]
+
+    def test_dropping_a_finding_falls_back(self):
+        answer = _grounded_llm_report()
+        answer["key_findings"] = []
+        report = _run_with_llm_answer(answer, _grounded_state())["final_report"]
+        assert len(report["key_findings"]) == 1
+
+    def test_bad_severity_falls_back(self):
+        answer = _grounded_llm_report()
+        answer["key_findings"][0]["severity"] = "urgent"
+        report = _run_with_llm_answer(answer, _grounded_state())["final_report"]
+        assert report["key_findings"][0]["severity"] == "high"
+        assert report["key_findings"][0]["finding"].startswith("Deprecated API usage")
+
+    def test_dropped_recommendation_falls_back(self):
+        answer = _grounded_llm_report()
+        answer["migration_recommendations"] = []
+        report = _run_with_llm_answer(answer, _grounded_state())["final_report"]
+        assert len(report["migration_recommendations"]) == 1
+        assert "flask.ext" in report["migration_recommendations"][0]["action"]
+
+    def test_recommendation_reason_must_name_its_package(self):
+        answer = _grounded_llm_report()
+        answer["migration_recommendations"][0]["reason"] = "Because it is old."
+        report = _run_with_llm_answer(answer, _grounded_state())["final_report"]
+        assert report["migration_recommendations"][0]["reason"].startswith("type=")
+
+    def test_hint_cannot_be_moved_into_recommendations(self):
+        answer = _grounded_llm_report()
+        answer["migration_recommendations"].append(
+            {"action": "Removed support for Python 3.9", "priority": "high",
+             "reason": "urllib3 dropped it"}
+        )
+        report = _run_with_llm_answer(answer, _grounded_state())["final_report"]
+        assert len(report["migration_recommendations"]) == 1
+
+    def test_empty_lists_kept_when_there_is_no_evidence(self):
+        answer = {
+            "summary": "Nothing to migrate.",
+            "key_findings": [],
+            "migration_recommendations": [],
+            "upstream_breaking_change_hints": [],
+        }
+        result = _run_with_llm_answer(answer, _state(critic_passed=True))
+        entry = [e for e in result["agent_trace"] if e.get("node") == "report"][-1]
+        assert entry["status"] == "complete"
+        assert result["final_report"]["summary"] == "Nothing to migrate."
+
+    def test_unverified_run_keeps_template_summary_but_grounded_lists(self):
+        answer = _grounded_llm_report()
+        report = _run_with_llm_answer(answer, _grounded_state(critic_passed=False))["final_report"]
+        assert "Unverified risk" in report["summary"]
+        assert report["key_findings"] == answer["key_findings"]

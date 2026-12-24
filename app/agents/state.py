@@ -4,7 +4,7 @@ LangGraph (a library for wiring the steps of an AI workflow into a graph) passes
 one dictionary, the "state", from node to node (a node is one step in that
 graph). This file defines the shape of that dictionary and builds the blank
 starting copy. Main entry points: VersionPilotState and create_initial_state,
-which graph.run_graph calls before the planner node runs.
+which graph.run_graph calls before the first node runs.
 """
 
 import uuid
@@ -45,7 +45,6 @@ class VersionPilotState(TypedDict):
             migration-related checks that finished without error.
         migration_analysis_failed_steps: Names of the migration-related
             checks that failed.
-        agent_plan: The planner node's choice of strategy and any steps to skip.
         agent_trace: A running log, one entry per node visit, of what each
             node did.
         critic_feedback: The critic node's explanation of any problem it found.
@@ -87,7 +86,6 @@ class VersionPilotState(TypedDict):
     migration_analysis_failed_steps: list[str]
 
     # Agent reasoning
-    agent_plan: dict
     agent_trace: list[dict]
 
     # Critic
@@ -145,7 +143,6 @@ def create_initial_state(
         migration_plan={},
         migration_analysis_completeness=0.0,
         migration_analysis_failed_steps=[],
-        agent_plan={},
         agent_trace=[],
         critic_feedback="",
         critic_passed=False,

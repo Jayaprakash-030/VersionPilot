@@ -80,3 +80,22 @@ class TestTrace:
         result = recovery_node(state)
         entry = next(e for e in result["agent_trace"] if e.get("node") == "recovery")
         assert entry["critic_feedback"] == ""
+
+
+class TestFreshEvidencePass:
+    def test_clears_failure_records_for_the_next_pass(self):
+        state = _state(
+            failed_steps=["github_data_collector"],
+            migration_analysis_failed_steps=["release_notes:requests"],
+            provenance=[{"source": "v1_pipeline", "status": "error"}],
+        )
+        result = recovery_node(state)
+        assert result["failed_steps"] == []
+        assert result["migration_analysis_failed_steps"] == []
+        assert result["provenance"] == []
+
+    def test_previous_failed_steps_kept_in_trace(self):
+        state = _state(failed_steps=["github_data_collector"])
+        result = recovery_node(state)
+        entry = next(e for e in result["agent_trace"] if e.get("node") == "recovery")
+        assert entry["previous_failed_steps"] == ["github_data_collector"]
