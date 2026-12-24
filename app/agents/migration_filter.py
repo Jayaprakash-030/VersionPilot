@@ -13,33 +13,11 @@ from __future__ import annotations
 import json
 from typing import Any
 
+from app import prompts
 from app.agents.llm_client import LLMClient, merge_llm_usage
 
-_SYSTEM_PROMPT = """\
-You are filtering candidate dependency migration recommendations.
-
-You must decide which existing candidate steps are worth showing to the user.
-Do NOT invent new recommendations. Do NOT rewrite the steps. Only decide which
-candidate IDs to keep.
-
-Keep items that look like:
-- API removals or renamed/removed methods/classes/functions
-- runtime or platform support removals likely to affect adopters
-- dependency/runtime behavior changes that may require code changes
-
-Drop items that look like:
-- CI, smoke test, benchmark, docs, packaging, release-process, or contributor changes
-- "fix release" boilerplate that explicitly says behavior does not change
-- restores/reverts that reduce breakage instead of introducing it
-- cosmetic/UI changes and low-signal housekeeping
-
-Return JSON only with this exact schema:
-{
-  "keep_ids": ["step-1", "step-2"],
-  "drop_ids": ["step-3"],
-  "rationale": "short sentence"
-}
-"""
+# The wording lives in app/prompts.py with every other prompt.
+_SYSTEM_PROMPT = prompts.MIGRATION_FILTER_SYSTEM
 
 
 def _estimate_effort(step_count: int) -> str:

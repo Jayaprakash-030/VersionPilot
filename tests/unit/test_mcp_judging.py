@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 
+from app.breakage_schema import BREAKAGE_FIELDS
 from app.mcp_server import judging, project
 
 BELONGS = project.package_matcher("oldlib")
@@ -145,21 +146,50 @@ def test_check_upgrade_sampling_request_skips_when_nothing_to_judge():
     assert judging.check_upgrade_sampling_request({"status": "error"}) is None
 
 
-def test_parse_check_upgrade_reply_keeps_only_known_sites():
+def test_parse_check_upgrade_reply_keeps_only_cited_known_sites():
     reply = "```json\n" + json.dumps(
         [
             {"file": "src/main.py", "line": 4, "old_api": "oldlib.helpers.parse_date",
-             "replacement": "oldlib.dates.parse", "reason": "removed", "confidence": "high"},
-            {"file": "src/main.py", "line": "4", "old_api": "dup"},
-            {"file": "src/other.py", "line": 9, "old_api": "made.up"},
+             "reason": "removed", "release_note_line": "Removed `oldlib.helpers.parse_date`",
+             "replacement": "oldlib.dates.parse", "confidence": "HIGH"},
+            {"file": "src/main.py", "line": "4", "old_api": "dup",
+             "release_note_line": "Removed `oldlib.helpers.parse_date`"},
+            {"file": "src/other.py", "line": 9, "old_api": "made.up",
+             "release_note_line": "Removed `oldlib.helpers.parse_date`"},
             "junk",
         ]
     ) + "\n```"
-    breakages = judging.parse_check_upgrade_reply(reply, RESULT)
+    breakages, dropped = judging.parse_check_upgrade_reply(reply, RESULT)
     assert len(breakages) == 1
-    assert breakages[0]["replacement"] == "oldlib.dates.parse"
-    assert breakages[0]["judged_by"] == "client_model"
-    assert breakages[0]["source_link"] == RESULT["source_link"]
+    first = breakages[0]
+    assert set(first) == set(BREAKAGE_FIELDS) | {"source_link", "judged_by"}
+    assert first["replacement"] == "oldlib.dates.parse"
+    assert first["confidence"] == "high"
+    assert first["release_note_line"] == "Removed `oldlib.helpers.parse_date`"
+    assert first["judged_by"] == "client_model"
+    assert first["source_link"] == RESULT["source_link"]
+    assert [d["why"] for d in dropped] == [
+        "same line listed twice",
+        "file and line are not one of the usage sites",
+        "not a JSON object",
+    ]
+
+
+def test_parse_check_upgrade_reply_drops_uncited_findings():
+    reply = json.dumps(
+        [
+            {"file": "src/main.py", "line": 4, "old_api": "oldlib.helpers.parse_date",
+             "reason": "removed", "confidence": "high"},
+            {"file": "src/main.py", "line": 4, "old_api": "oldlib.helpers.parse_date",
+             "release_note_line": "parse_date was renamed in the 3.0 release"},
+        ]
+    )
+    breakages, dropped = judging.parse_check_upgrade_reply(reply, RESULT)
+    assert breakages == []
+    assert [d["why"] for d in dropped] == [
+        "no release_note_line",
+        "release_note_line is not in the evidence",
+    ]
 
 
 @pytest.mark.parametrize("reply", ["", "no idea", "[not json", '{"a": 1}'])
@@ -168,7 +198,32 @@ def test_parse_check_upgrade_reply_rejects_unusable_text(reply):
 
 
 def test_parse_check_upgrade_reply_accepts_empty_list():
-    assert judging.parse_check_upgrade_reply("[]", RESULT) == []
+    assert judging.parse_check_upgrade_reply("[]", RESULT) == ([], [])
+
+
+def test_apply_judgment_keeps_calling_agent_when_every_finding_was_dropped():
+    result = {**RESULT, "judged_by": "calling_agent", "breakages": [], "breakage_count": 0}
+    dropped = [{"file": "src/main.py", "line": 4, "why": "no release_note_line"}]
+    judging.apply_check_upgrade_judgment(result, [], dropped)
+    assert result["judged_by"] == "calling_agent"
+    assert result["client_model_dropped_count"] == 1
+    assert "dropped" in result["next_step"]
+
+    judging.apply_check_upgrade_judgment(result, [], [])
+    assert result["judged_by"] == "client_model"
+    assert "found no breaking lines" in result["next_step"]
+
+
+def test_evidence_note_lines_gathers_every_note_source():
+    evidence = {
+        "breaking_changes": ["Removed `a.b`"],
+        "deprecations": ["`a.c` is deprecated"],
+        "release_notes_excerpt": "## 2.0\n\n- Removed `a.b`",
+        "usage_sites": [{"note_lines": ["Changed `a.d` signature"]}, {}],
+    }
+    assert judging.evidence_note_lines(evidence) == [
+        "Removed `a.b`", "`a.c` is deprecated", "## 2.0", "- Removed `a.b`", "Changed `a.d` signature",
+    ]
 
 
 def test_suggest_fix_request_and_reply():

@@ -101,8 +101,10 @@ async def check_upgrade(
     The evidence pack is always built first, in a worker thread because it
     reads files and the network. If the client supports sampling and the
     project uses the package, the evidence goes to the client's model and its
-    verdict fills "breakages" with judged_by "client_model". Otherwise the
-    result is returned as it is.
+    verdict, checked against the breakage schema, fills "breakages" with
+    judged_by "client_model"; findings that cite no release-note line from the
+    evidence are listed in client_model_dropped instead. Otherwise the result
+    is returned as it is.
     """
     result = await anyio.to_thread.run_sync(
         functools.partial(tools.check_upgrade, project_path, package, target_version)
@@ -113,9 +115,9 @@ async def check_upgrade(
     if request is None:
         return result
     text = await ask_client_model(ctx, *request, max_tokens=CHECK_UPGRADE_MAX_TOKENS)
-    breakages = judging.parse_check_upgrade_reply(text, result) if text else None
-    if breakages is not None:
-        judging.apply_check_upgrade_judgment(result, breakages)
+    parsed = judging.parse_check_upgrade_reply(text, result) if text else None
+    if parsed is not None:
+        judging.apply_check_upgrade_judgment(result, *parsed)
     return result
 
 

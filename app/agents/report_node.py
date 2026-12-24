@@ -6,7 +6,8 @@ updates. This node runs after the critic passes, or after the retry limit is
 reached. It asks an LLM (large language model) to write the report, then keeps
 each LLM field only if it is well formed and backed by the evidence in the
 state, and fills any other field from the non-LLM template. The numbers (score,
-risk label, data quality) always come from the state. It writes final_report.
+risk label, data quality) always come from the state. It writes final_report, which records the prompts_version (see
+app/prompts.py) its LLM steps used.
 Main entry point: report_node; _template_report builds the non-LLM version.
 """
 
@@ -15,48 +16,12 @@ from __future__ import annotations
 import json
 import re
 
+from app import prompts
 from app.agents.state import VersionPilotState
 from app.agents.llm_client import LLMClient, merge_llm_usage
 
-_SYSTEM_PROMPT = """\
-You are a dependency health report writer. Generate a structured report based ONLY on
-the evidence provided. Never invent findings. Every recommendation must reference a
-specific signal from the data.
-
-Return JSON only — no explanation.
-
-Output format:
-{
-  "summary": "2-3 sentence overall assessment",
-  "health_score": <number from state>,
-  "risk_level": "<string from state>",
-  "key_findings": [
-    {"finding": "...", "evidence": "...", "severity": "high|medium|low"}
-  ],
-  "migration_recommendations": [
-    {"action": "...", "priority": "high|medium|low", "reason": "..."}
-  ],
-  "upstream_breaking_change_hints": [
-    {"action": "...", "priority": "high|medium|low", "reason": "..."}
-  ],
-  "data_quality": {
-    "completeness": <float>,
-    "confidence": <float>,
-    "failed_steps": [...],
-    "migration_analysis_completeness": <float>,
-    "migration_analysis_failed_steps": [...]
-  }
-}
-
-Rules:
-- key_findings must cite specific values from the data (scores, counts, package names).
-- migration_recommendations must include only verified, code-grounded migration steps.
-- upstream_breaking_change_hints may include unverified release-note-derived review items.
-- If there are no findings, key_findings must be [].
-- If there are no migration steps, migration_recommendations must be [].
-- If there are no unverified release-note hints, upstream_breaking_change_hints must be [].
-- health_score and risk_level must be passed through exactly as given.
-"""
+# The wording lives in app/prompts.py with every other prompt.
+_SYSTEM_PROMPT = prompts.REPORT_SYSTEM
 
 
 _LEVELS = {"high", "medium", "low"}
@@ -456,6 +421,7 @@ def report_node(state: VersionPilotState) -> dict:
             final_report["summary"] += notice
 
     final_report["telemetry"] = telemetry
+    final_report["prompts_version"] = prompts.PROMPTS_VERSION
 
     return {
         "final_report": final_report,

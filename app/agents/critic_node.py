@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 
+from app import prompts
 from app.agents.state import VersionPilotState
 from app.agents.llm_client import LLMClient, merge_llm_usage
 
@@ -20,28 +21,8 @@ from app.agents.llm_client import LLMClient, merge_llm_usage
 # and app/core/pipeline.determine_risk_level), compared in lower case.
 RISK_LABELS = ("low", "medium", "high", "unknown")
 
-_SYSTEM_PROMPT = """\
-You are a dependency health report critic. Your job is to validate that the analysis
-results are internally consistent and not suspicious. Return JSON only — no explanation.
-
-Output format:
-{
-  "passed": true or false,
-  "feedback": "short explanation of any issues found, or empty string if passed"
-}
-
-risk_level is always one of "Low", "Medium", "High" or "Unknown". "Unknown" means a key
-data collection step failed, so the score was not trusted; it is not a red flag by itself.
-
-Check for these red flags:
-- High health score (>80) but one or more data collection steps failed — the score is
-  based on incomplete data and should not be trusted.
-- Zero dependencies parsed with a parser failure but dependency_score is 100.
-- Low risk level but critical or high severity vulnerabilities present.
-- Any combination where a metric looks perfect but the underlying data is missing.
-
-If no red flags are found, return {"passed": true, "feedback": ""}.
-"""
+# The wording lives in app/prompts.py with every other prompt.
+_SYSTEM_PROMPT = prompts.CRITIC_SYSTEM
 
 
 def _deterministic_check(state: VersionPilotState) -> tuple[bool, str]:

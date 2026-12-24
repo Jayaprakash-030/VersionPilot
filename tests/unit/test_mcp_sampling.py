@@ -16,6 +16,7 @@ from mcp import Client  # noqa: E402
 from mcp.types import CreateMessageResult, TextContent  # noqa: E402
 
 from app.mcp_server import sampling, server, tools  # noqa: E402
+from app.prompts import PROMPTS_VERSION  # noqa: E402
 from test_mcp_tools import offline, sample_project  # noqa: E402,F401
 
 
@@ -63,8 +64,10 @@ async def _call(
 BREAKAGE_REPLY = json.dumps(
     [
         {"file": "src/main.py", "line": 4, "old_api": "oldlib.helpers.parse_date",
-         "replacement": "oldlib.dates.parse", "reason": "Removed in 2.0", "confidence": "high"},
-        {"file": "src/invented.py", "line": 1, "old_api": "oldlib.x"},
+         "replacement": "oldlib.dates.parse", "reason": "Removed in 2.0", "confidence": "high",
+         "release_note_line": "Removed `oldlib.helpers.parse_date`, use `oldlib.dates.parse` instead (#123)."},
+        {"file": "src/invented.py", "line": 1, "old_api": "oldlib.x",
+         "release_note_line": "Removed `oldlib.helpers.parse_date`, use `oldlib.dates.parse` instead (#123)."},
     ]
 )
 
@@ -88,7 +91,20 @@ def test_check_upgrade_uses_client_model_when_sampling_is_supported(sample_proje
     assert result["judged_by"] == "client_model"
     assert result["breakage_count"] == 1
     assert result["breakages"][0]["replacement"] == "oldlib.dates.parse"
+    assert "Removed `oldlib.helpers.parse_date`" in result["breakages"][0]["release_note_line"]
+    assert result["client_model_dropped_count"] == 1
+    assert result["prompts_version"] == PROMPTS_VERSION
     assert result["evidence"]["usage_sites"]
+
+
+def test_check_upgrade_leaves_judging_to_agent_when_model_cites_nothing(sample_project, offline):
+    reply = json.dumps([{"file": "src/main.py", "line": 4, "old_api": "oldlib.helpers.parse_date",
+                         "reason": "probably removed", "confidence": "high"}])
+    result = _run(_call("check_upgrade", {"project_path": str(sample_project), "package": "oldlib"},
+                        FakeClientModel(reply)))
+    assert result["judged_by"] == "calling_agent"
+    assert result["breakages"] == []
+    assert result["client_model_dropped"][0]["why"] == "no release_note_line"
 
 
 def test_check_upgrade_without_sampling_returns_evidence_pack(sample_project, offline):
