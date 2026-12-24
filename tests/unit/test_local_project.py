@@ -2,6 +2,9 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from unittest.mock import patch
+
+from app.core import local_project
 from app.core.dependency_parser import DependencyParserError
 from app.core.local_project import (
     NoDependencyFilesError,
@@ -151,6 +154,147 @@ class TestReadLocalDependencies(unittest.TestCase):
         with self.assertRaises(DependencyParserError) as ctx:
             read_local_dependencies(self.root)
         self.assertNotIsInstance(ctx.exception, NoDependencyFilesError)
+
+
+class TestOddDependencyFiles(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self._tmp.name)
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    def test_utf8_bom_keeps_first_package(self) -> None:
+        (self.root / "requirements.txt").write_bytes(b"\xef\xbb\xbfrequests==2.31.0\nflask==3.0.0\n")
+        result = read_local_dependencies(self.root)
+        self.assertEqual([d.name for d in result.dependencies], ["requests", "flask"])
+        self.assertEqual(result.dependencies[0].version, "2.31.0")
+        self.assertEqual(result.errors, [])
+
+    def test_utf16_pip_freeze_file_is_read(self) -> None:
+        text = "requests==2.31.0\r\nflask==3.0.0\r\n"
+        (self.root / "requirements.txt").write_bytes(text.encode("utf-16"))
+        result = read_local_dependencies(self.root)
+        self.assertEqual(
+            [(d.name, d.version) for d in result.dependencies],
+            [("requests", "2.31.0"), ("flask", "3.0.0")],
+        )
+
+    def test_utf16_without_bom_is_read(self) -> None:
+        (self.root / "requirements.txt").write_bytes("idna==3.6\n".encode("utf-16-le"))
+        result = read_local_dependencies(self.root)
+        self.assertEqual([(d.name, d.version) for d in result.dependencies], [("idna", "3.6")])
+
+    def test_non_utf8_file_is_noted_and_others_still_read(self) -> None:
+        _write(self.root, "pyproject.toml", '[project]\ndependencies = ["httpx>=0.24"]\n')
+        sub = self.root / "legacy"
+        sub.mkdir()
+        (sub / "requirements.txt").write_bytes(b"caf\xe9==1.0\n\xff\xfe\x00")
+        result = read_local_dependencies(self.root)
+        self.assertEqual([d.name for d in result.dependencies], ["httpx"])
+        self.assertEqual(len(result.errors), 1)
+        self.assertIn("legacy/requirements.txt", result.errors[0])
+
+    def test_pyproject_with_non_table_sections_does_not_crash(self) -> None:
+        _write(self.root, "pyproject.toml", 'project = "x"\ntool = 3\n')
+        _write(self.root, "sub/pyproject.toml", '[tool]\npoetry = "x"\n[project]\ndependencies = "flask"\n')
+        _write(self.root, "requirements.txt", "requests==2.31.0\n")
+        result = read_local_dependencies(self.root)
+        self.assertEqual([d.name for d in result.dependencies], ["requests"])
+        self.assertEqual(result.errors, [])
+
+
+class TestFolderSearchSafety(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        base = Path(self._tmp.name).resolve()
+        self.root = base / "project"
+        self.root.mkdir()
+        self.outside = base / "outside"
+        self.outside.mkdir()
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    def test_symlinked_file_outside_project_is_skipped_with_note(self) -> None:
+        secret = self.outside / "secrets.env"
+        secret.write_text("AWS_SECRET_ACCESS_KEY=abc123\nGITHUB_TOKEN=ghp_xyz\n")
+        (self.root / "requirements.txt").symlink_to(secret)
+        _write(self.root, "pyproject.toml", '[project]\ndependencies = ["flask>=3.0"]\n')
+
+        self.assertEqual(find_dependency_files(self.root), [self.root / "pyproject.toml"])
+        result = read_local_dependencies(self.root)
+        self.assertEqual([d.name for d in result.dependencies], ["flask"])
+        self.assertEqual(result.dependency_files, ["pyproject.toml"])
+        self.assertTrue(any("outside the project folder" in e for e in result.errors))
+        self.assertFalse(any("aws" in d.name or "github" in d.name for d in result.dependencies))
+
+    def test_only_outside_symlink_gives_no_dependency_files(self) -> None:
+        secret = self.outside / "secrets.env"
+        secret.write_text("TOKEN=abc\n")
+        (self.root / "requirements.txt").symlink_to(secret)
+        with self.assertRaises(NoDependencyFilesError) as ctx:
+            read_local_dependencies(self.root)
+        self.assertIn("outside the project folder", str(ctx.exception))
+
+    def test_symlink_to_file_inside_project_is_read(self) -> None:
+        _write(self.root, "requirements/base.txt", "requests==2.31.0\n")
+        (self.root / "requirements.txt").symlink_to(self.root / "requirements" / "base.txt")
+        result = read_local_dependencies(self.root)
+        self.assertEqual([d.name for d in result.dependencies], ["requests"])
+        self.assertEqual(result.errors, [])
+
+    def test_folder_budget_stops_search_with_note(self) -> None:
+        _write(self.root, "requirements.txt", "requests==2.31.0\n")
+        for index in range(30):
+            _write(self.root, f"pkg{index:02d}/deep/requirements.txt", f"lib{index}==1.0\n")
+        with patch.object(local_project, "MAX_WALK_DIRS", 5):
+            result = read_local_dependencies(self.root)
+        self.assertIn("requirements.txt", result.dependency_files)
+        self.assertTrue(any("Folder search stopped after 5 folders" in e for e in result.errors))
+
+    def test_time_budget_stops_search_with_note(self) -> None:
+        _write(self.root, "requirements.txt", "requests==2.31.0\n")
+        with patch.object(local_project, "MAX_WALK_SECONDS", -1.0):
+            with self.assertRaises(NoDependencyFilesError) as ctx:
+                read_local_dependencies(self.root)
+        self.assertIn("Folder search stopped", str(ctx.exception))
+
+    def test_search_stops_once_shallow_levels_fill_the_list(self) -> None:
+        for index in range(25):
+            _write(self.root, f"svc{index:02d}/requirements.txt", f"lib{index}==1.0\n")
+            (self.root / f"svc{index:02d}" / "a" / "b").mkdir(parents=True)
+        visited: list[str] = []
+        real_scandir = local_project.os.scandir
+
+        def counting_scandir(path):  # noqa: ANN001
+            visited.append(str(path))
+            return real_scandir(path)
+
+        with patch.object(local_project.os, "scandir", side_effect=counting_scandir):
+            files = find_dependency_files(self.root)
+        self.assertEqual(len(files), 20)
+        self.assertFalse(any(path.endswith("/a") for path in visited))
+
+    def test_large_tree_is_quick(self) -> None:
+        import time
+
+        _write(self.root, "requirements.txt", "requests==2.31.0\n")
+        for index in range(3000):
+            (self.root / f"d{index}" / "x").mkdir(parents=True)
+        start = time.monotonic()
+        with patch.object(local_project, "MAX_WALK_DIRS", 1000):
+            result = read_local_dependencies(self.root)
+        self.assertLess(time.monotonic() - start, 3.0)
+        self.assertTrue(any("stopped after 1000 folders" in e for e in result.errors))
+
+    def test_oversized_dependency_file_is_skipped_with_note(self) -> None:
+        _write(self.root, "requirements.txt", "requests==2.31.0\n")
+        _write(self.root, "sub/requirements.txt", "x==1\n" * 50)
+        with patch.object(local_project, "MAX_DEPENDENCY_FILE_BYTES", 100):
+            result = read_local_dependencies(self.root)
+        self.assertEqual(result.dependency_files, ["requirements.txt"])
+        self.assertTrue(any("sub/requirements.txt" in e and "byte limit" in e for e in result.errors))
 
 
 if __name__ == "__main__":

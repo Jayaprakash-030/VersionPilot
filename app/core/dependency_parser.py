@@ -71,13 +71,67 @@ def normalize_package_name(name: str) -> str:
     return _NAME_SEPARATORS.sub("-", name.strip()).lower()
 
 
-def lower_bound_of(specifier: str | None) -> str | None:
-    """Return the lowest version a version rule allows, or None if it has none.
+def decode_manifest_bytes(data: bytes, name: str = "dependency file") -> str:
+    """Turn the raw bytes of a dependency file into text.
 
-    The smallest version named by a ">=", ">", "==", "~=" or "===" clause
-    wins, so ">=2.0,<3" gives "2.0" and "<=2,>=1" gives "1". Rules with no
-    lower bound, such as "<3" or "!=1.5", give None, as does text that is not
-    a valid PEP 440 rule.
+    Handles the encodings these files show up in: UTF-8 with or without a
+    byte-order mark (Windows Notepad adds one) and UTF-16 (PowerShell's
+    "pip freeze > requirements.txt" writes it), detected by its byte-order
+    mark or by the zero bytes every ASCII character carries in UTF-16.
+
+    Raises:
+        DependencyParserError: If the bytes are none of these, so the caller
+            can note the file and carry on with the others.
+    """
+    if data.startswith((b"\xff\xfe", b"\xfe\xff")):
+        encoding = "utf-16"
+    elif data[:2].count(b"\x00") == 1 and len(data) % 2 == 0:
+        encoding = "utf-16-le" if data[1:2] == b"\x00" else "utf-16-be"
+    else:
+        encoding = "utf-8-sig"
+    try:
+        return data.decode(encoding)
+    except UnicodeDecodeError as exc:
+        raise DependencyParserError(f"{name} is not UTF-8 or UTF-16 text") from exc
+
+
+def version_from_specifiers(spec_set: SpecifierSet) -> str | None:
+    """Pick the one version that best describes a set of version clauses, or None if none is named.
+
+    An exact pin ("==4.2.0" or "===4.2.0") wins, because that is the version
+    actually installed. Otherwise the largest lower bound from a ">=", ">",
+    "~=" or wildcard "==" clause is used, since every bound must hold at once:
+    ">=3.0" together with ">=4.0" means at least 4.0. Shared with
+    release_notes_fetcher.resolve_pin_lower_bound.
+    """
+    pins: list[Version] = []
+    bounds: list[Version] = []
+    for spec in spec_set:
+        if spec.operator not in (">=", ">", "==", "~=", "==="):
+            continue
+        is_wildcard = spec.version.endswith(".*")
+        try:
+            version = Version(spec.version[:-2] if is_wildcard else spec.version)
+        except InvalidVersion:
+            continue
+        if spec.operator in ("==", "===") and not is_wildcard:
+            pins.append(version)
+        else:
+            bounds.append(version)
+    if pins:
+        return str(max(pins))
+    if bounds:
+        return str(max(bounds))
+    return None
+
+
+def lower_bound_of(specifier: str | None) -> str | None:
+    """Return the version a version rule points at, or None if it names none.
+
+    An exact "==" pin wins, so "==4.2.0,>=3.0" gives "4.2.0". Without a pin
+    the largest lower bound is used, so ">=2.0,<3" gives "2.0" and
+    ">=3.0,>=4.0" gives "4.0". Rules with no lower bound, such as "<3" or
+    "!=1.5", give None, as does text that is not a valid PEP 440 rule.
     """
     if not specifier:
         return None
@@ -85,16 +139,7 @@ def lower_bound_of(specifier: str | None) -> str | None:
         spec_set = SpecifierSet(specifier)
     except InvalidSpecifier:
         return None
-    bounds: list[Version] = []
-    for spec in spec_set:
-        if spec.operator in (">=", ">", "==", "~=", "==="):
-            try:
-                bounds.append(Version(spec.version.rstrip(".*")))
-            except InvalidVersion:
-                continue
-    if not bounds:
-        return None
-    return str(min(bounds))
+    return version_from_specifiers(spec_set)
 
 
 _OPERATOR_ORDER = {"===": 0, "==": 0, "~=": 1, ">=": 2, ">": 2, "!=": 3, "<=": 4, "<": 4}
@@ -230,25 +275,59 @@ def _merge_into(specs: list[DependencySpec], index: dict[str, int], spec: Depend
     specs.append(spec)
 
 
+# A "#" at the start of a line or after whitespace starts a comment, as in pip.
+_REQUIREMENT_COMMENT = re.compile(r"(?:^|\s)#.*$")
+# Per-requirement pip options such as "--hash=sha256:..." start at whitespace
+# followed by "-" or "--" and run to the end of the line.
+_REQUIREMENT_OPTIONS = re.compile(r"\s-{1,2}[A-Za-z].*$")
+
+
+def _requirement_lines(requirements_text: str) -> list[str]:
+    """Turn requirements.txt text into one clean requirement per item, the way pip reads the file.
+
+    Lines ending in "\\" are joined with the next line (pip-compile and
+    hash-locked files split each entry this way), comments are removed, and
+    per-requirement pip options such as "--hash=sha256:..." are dropped.
+    Lines that are only an option (-r, -c, -e, --index-url, --hash, ...) are
+    skipped, since they name no package of their own.
+    """
+    logical: list[str] = []
+    pending = ""
+    for raw_line in requirements_text.splitlines():
+        line = raw_line.rstrip()
+        if line.endswith("\\"):
+            pending += line[:-1] + " "
+            continue
+        logical.append(pending + line)
+        pending = ""
+    if pending:
+        logical.append(pending)
+
+    cleaned: list[str] = []
+    for line in logical:
+        line = _REQUIREMENT_COMMENT.sub("", line).strip()
+        if not line or line.startswith("-"):
+            continue
+        line = _REQUIREMENT_OPTIONS.sub("", " " + line).strip()
+        if line:
+            cleaned.append(line)
+    return cleaned
+
+
 def parse_requirements_specs(requirements_text: str) -> list[DependencySpec]:
     """Turn the text of a requirements.txt file into a list of dependencies, one per package name.
 
-    Blank lines, comments ("#") and option lines that include other files or
-    editable installs (-r, -c, -e and their long forms) are skipped. If a
-    package appears twice, the two entries are merged into one, joining their
-    version rules (see _combine_specs).
+    The text is first read the way pip reads it (see _requirement_lines):
+    continued lines are joined and comments and per-line options such as
+    "--hash=..." are dropped. Lines that are only an option (-r, -c, -e,
+    --index-url and so on) are skipped. If a package appears twice, the two
+    entries are merged into one, joining their version rules (see
+    _combine_specs).
     """
     specs: list[DependencySpec] = []
     index: dict[str, int] = {}
 
-    for raw_line in requirements_text.splitlines():
-        line = raw_line.strip()
-        if not line or line.startswith("#"):
-            continue
-
-        if line.startswith(("-r", "--requirement", "-c", "--constraint", "-e", "--editable")):
-            continue
-
+    for line in _requirement_lines(requirements_text):
         spec = _extract_name_version(line)
         if spec:
             _merge_into(specs, index, spec)
@@ -280,8 +359,20 @@ def parse_pyproject_specs(pyproject_text: str) -> list[DependencySpec]:
     except tomllib.TOMLDecodeError as exc:
         raise DependencyParserError("Could not parse pyproject.toml") from exc
 
+    if not isinstance(data, dict):
+        return []
     specs: list[DependencySpec] = []
     index: dict[str, int] = {}
+
+    def _table(parent: object, key: str) -> dict:
+        """Return parent[key] when both are tables (dicts), else an empty dict, so "project = 'x'" is skipped, not a crash."""
+        if not isinstance(parent, dict):
+            return {}
+        value = parent.get(key)
+        return value if isinstance(value, dict) else {}
+
+    project = _table(data, "project")
+    poetry = _table(_table(data, "tool"), "poetry")
 
     def _add_raw_dep(raw_dep: str) -> None:
         """Parse one requirement string and add it to the results, merging with an earlier entry for the same package."""
@@ -290,14 +381,14 @@ def parse_pyproject_specs(pyproject_text: str) -> list[DependencySpec]:
             _merge_into(specs, index, spec)
 
     # PEP 621 style: [project] dependencies = [...]
-    project_deps = data.get("project", {}).get("dependencies", [])
+    project_deps = project.get("dependencies", [])
     if isinstance(project_deps, list):
         for dep in project_deps:
             if isinstance(dep, str):
                 _add_raw_dep(dep)
 
     # PEP 621 optional dependencies: [project.optional-dependencies]
-    optional_deps = data.get("project", {}).get("optional-dependencies", {})
+    optional_deps = project.get("optional-dependencies", {})
     if isinstance(optional_deps, dict):
         for dep_list in optional_deps.values():
             if isinstance(dep_list, list):
@@ -306,7 +397,7 @@ def parse_pyproject_specs(pyproject_text: str) -> list[DependencySpec]:
                         _add_raw_dep(dep)
 
     # Poetry style: [tool.poetry.dependencies]
-    poetry_deps = data.get("tool", {}).get("poetry", {}).get("dependencies", {})
+    poetry_deps = poetry.get("dependencies", {})
     if isinstance(poetry_deps, dict):
         for name, value in poetry_deps.items():
             if name.lower() == "python":
@@ -341,6 +432,7 @@ def _fetch_file_content(repo_url: str, path: str, timeout_seconds: int = 8) -> s
     Raises:
         HTTPError: For an error not worth retrying, such as 404 (no such file).
         RetryError: If a temporary failure (network, 429, 5xx) kept failing.
+        DependencyParserError: If the file is not readable text.
     """
     ref = parse_repo_url(repo_url)
     api_url = f"https://api.github.com/repos/{ref.owner}/{ref.repo}/contents/{path}"
@@ -359,7 +451,11 @@ def _fetch_file_content(repo_url: str, path: str, timeout_seconds: int = 8) -> s
     encoded = payload.get("content", "")
     if not encoded:
         return ""
-    return base64.b64decode(encoded).decode("utf-8")
+    try:
+        raw = base64.b64decode(encoded)
+    except ValueError as exc:
+        raise DependencyParserError(f"{path} could not be decoded") from exc
+    return decode_manifest_bytes(raw, path)
 
 
 def _fetch_default_branch(repo_url: str, timeout_seconds: int = 8) -> str:
@@ -508,6 +604,8 @@ def fetch_dependencies(repo_url: str, timeout_seconds: int = 8) -> list[Dependen
                 errors.append(f"{path} fetch failed: {exc}")
         except DependencyParserError as exc:
             errors.append(f"{path} parse failed: {exc}")
+        except (ValueError, TypeError, AttributeError) as exc:
+            errors.append(f"{path} parse failed: {type(exc).__name__}: {exc}")
         except (RetryError, URLError, TimeoutError) as exc:
             errors.append(f"{path} fetch failed: {exc}")
 
