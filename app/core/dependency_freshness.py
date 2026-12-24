@@ -15,6 +15,7 @@ from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
 from .models import DependencySpec
+from .http import USER_AGENT
 from .retry import RetryError, run_with_retry
 
 
@@ -102,7 +103,7 @@ def _fetch_latest_pypi_version(package_name: str, timeout_seconds: int = 8) -> s
         f"https://pypi.org/pypi/{package_name}/json",
         headers={
             "Accept": "application/json",
-            "User-Agent": "ai-health-inspector/0.1",
+            "User-Agent": USER_AGENT,
         },
     )
 

@@ -17,6 +17,7 @@ from urllib.parse import urlparse
 from urllib.request import Request, urlopen
 
 from .models import RepoMetrics
+from .http import USER_AGENT
 from .retry import RetryError, run_with_retry
 
 
@@ -80,7 +81,7 @@ def _fetch_last_release_days(ref: RepoRef, timeout_seconds: int) -> int | None:
         release_url,
         headers={
             "Accept": "application/vnd.github+json",
-            "User-Agent": "ai-health-inspector/0.1",
+            "User-Agent": USER_AGENT,
         },
     )
 
@@ -114,7 +115,7 @@ def _fetch_closed_issues_count(ref: RepoRef, timeout_seconds: int) -> int | None
         search_url,
         headers={
             "Accept": "application/vnd.github+json",
-            "User-Agent": "ai-health-inspector/0.1",
+            "User-Agent": USER_AGENT,
         },
     )
 
@@ -158,7 +159,7 @@ def fetch_repo_metrics(repo_url: str, timeout_seconds: int = 8) -> RepoMetrics:
         api_url,
         headers={
             "Accept": "application/vnd.github+json",
-            "User-Agent": "ai-health-inspector/0.1",
+            "User-Agent": USER_AGENT,
         },
     )
 
