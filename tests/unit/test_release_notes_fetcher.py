@@ -92,6 +92,8 @@ def _pypi(version: str, releases: list[str], urls: dict | None = None, descripti
         ("1.26,<3", "1.26"),
         (">=1.26,<3", "1.26"),
         ("<=2,>=1", "1"),
+        ("==4.2.0,>=3.0", "4.2.0"),
+        (">=1.0,>=2.0", "2.0"),
         ("1.5.6, !=1.5.7", "1.5.6"),
         ("~=1.26.0", "1.26.0"),
         ("==2.*", "2"),
@@ -406,3 +408,32 @@ def test_extract_github_repo_url_skips_sponsors_link():
         "Source": "https://github.com/pydantic/pydantic.git",
     }
     assert _extract_github_repo_url(urls, None) == "https://github.com/pydantic/pydantic"
+
+
+def test_markdown_heading_with_long_space_run_is_fast():
+    import time
+
+    # Review repro: 4000 spaces took about two minutes with the old pattern.
+    text = "#" + " " * 4000 + "x\n## 2.0\n- y\n" + ("#" + " " * 100_000 + "x\n")
+    start = time.perf_counter()
+    sections = split_changelog_by_version(text, "demo")
+    assert time.perf_counter() - start < 1.0
+    assert sections == {Version("2.0"): "- y\n#" + " " * 100_000 + "x"}
+
+
+def test_markdown_heading_trailing_hashes_are_stripped():
+    sections = split_changelog_by_version("## v2.0 ##\n- new\n# 1.0.0 #   \n- old\n", "demo")
+    assert sections == {Version("2.0"): "- new", Version("1.0.0"): "- old"}
+
+
+def test_very_long_lines_are_never_headings():
+    long_heading = "## 3.0 " + "x" * 300
+    sections = split_changelog_by_version(f"## 2.0\n- a\n{long_heading}\n- b\n", "demo")
+    assert list(sections) == [Version("2.0")]
+    assert long_heading in sections[Version("2.0")]
+
+
+def test_changelog_past_size_limit_is_ignored(monkeypatch):
+    monkeypatch.setattr(rnf, "_MAX_CHANGELOG_BYTES", 30)
+    sections = split_changelog_by_version("## 2.0\n- a\n" + "\n" * 40 + "## 1.0\n- b\n", "demo")
+    assert list(sections) == [Version("2.0")]

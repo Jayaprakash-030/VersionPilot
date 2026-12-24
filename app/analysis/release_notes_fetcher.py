@@ -36,6 +36,7 @@ from urllib.request import Request, urlopen
 from packaging.specifiers import InvalidSpecifier, SpecifierSet
 from packaging.version import InvalidVersion, Version
 
+from app.core.dependency_parser import version_from_specifiers
 from app.core.github_client import parse_repo_url
 from app.core.http import USER_AGENT
 from app.core.retry import RetryError, run_with_retry
@@ -79,7 +80,14 @@ _VERSION_TEXT = (
 _TAG_SUFFIX = re.compile(rf"[vV]?({_VERSION_TEXT})$", re.IGNORECASE)
 _GENERIC_TAG_PREFIXES = frozenset({"", "v", "release", "rel", "version"})
 _RST_UNDERLINE = re.compile(r"^([=\-~^*+#`'\".])\1{2,}\s*$")
-_MARKDOWN_HEADING = re.compile(r"^#{1,6}\s+(.*?)\s*#*\s*$")
+# Linear-time on purpose: trailing "#" and spaces are stripped in Python
+# (see _markdown_heading_text), because a lazy group followed by "\s*#*\s*$"
+# backtracks for minutes on a heading with thousands of spaces.
+_MARKDOWN_HEADING = re.compile(r"^#{1,6}\s+(.*)$")
+# Lines longer than this are never treated as headings, and a changelog is
+# cut to _MAX_CHANGELOG_BYTES characters before it is split, so a crafted
+# file cannot make the heading checks crawl.
+_MAX_HEADING_CHARS = 200
 # What may follow the version on a plain (unmarked) heading line: nothing, a
 # date, or punctuation such as "(2023-06-30)" or "- 2023-06-30".
 _PLAIN_HEADING_TAIL = re.compile(r"^\]?\s*(?:$|[-:(\u2013\u2014]|\d{4}[-/.])")
@@ -104,9 +112,10 @@ def resolve_pin_lower_bound(version_spec: str | None) -> str | None:
     """Work out the lowest version a version rule allows, to use as the "from" version.
 
     A pin is an exact version ("2.31.0"); a range is a rule like ">=1.26,<3".
-    A clause with no operator is read as ``>=``, so "1.26,<3" works too. The
-    answer is the smallest version named by a ``>=``, ``>``, ``==``, ``~=``
-    or ``===`` clause.
+    A clause with no operator is read as ``>=``, so "1.26,<3" works too. An
+    exact ``==`` pin wins; otherwise the answer is the largest lower bound
+    (``>=``, ``>``, ``~=`` or a wildcard ``==``), as in
+    dependency_parser.version_from_specifiers.
 
     Args:
         version_spec: The version text from a dependency file, or None.
@@ -142,17 +151,7 @@ def resolve_pin_lower_bound(version_spec: str | None) -> str | None:
         except InvalidSpecifier:
             return None
 
-    lower_bounds: list[Version] = []
-    for spec in spec_set:
-        if spec.operator in (">=", ">", "==", "~=", "==="):
-            try:
-                lower_bounds.append(Version(spec.version.rstrip(".*")))
-            except InvalidVersion:
-                continue
-
-    if not lower_bounds:
-        return None
-    return str(min(lower_bounds))
+    return version_from_specifiers(spec_set)
 
 
 # --- HTTP ------------------------------------------------------------------
@@ -341,6 +340,14 @@ def _heading_version(heading: str, package_name: str | None, *, plain: bool) -> 
         return None
 
 
+def _markdown_heading_text(line: str) -> str | None:
+    """Return the text of a markdown heading line ("## v2.0 ##" gives "v2.0"), or None if the line is not one."""
+    match = _MARKDOWN_HEADING.match(line)
+    if not match:
+        return None
+    return match.group(1).rstrip().rstrip("#").rstrip()
+
+
 def split_changelog_by_version(text: str, package_name: str | None = None) -> dict[Version, str]:
     """Split a changelog or description into one block of text per version.
 
@@ -356,10 +363,14 @@ def split_changelog_by_version(text: str, package_name: str | None = None) -> di
         text: The changelog text.
         package_name: Lets headings like "pydantic 2.0" be recognized.
 
+    Only lines of up to _MAX_HEADING_CHARS characters can be headings, and
+    text past _MAX_CHANGELOG_BYTES characters is ignored, so a crafted
+    changelog cannot stall the scan.
+
     Returns:
         A dict from version to its text (possibly empty).
     """
-    lines = text.splitlines()
+    lines = text[:_MAX_CHANGELOG_BYTES].splitlines()
     sections: dict[Version, list[str]] = {}
     current: list[str] | None = None
     skip_underline = False
@@ -372,10 +383,14 @@ def split_changelog_by_version(text: str, package_name: str | None = None) -> di
         next_line = lines[index + 1].strip() if index + 1 < len(lines) else ""
 
         version: Version | None = None
-        markdown = _MARKDOWN_HEADING.match(line)
-        if markdown:
-            version = _heading_version(markdown.group(1), package_name, plain=False)
-        elif line and _RST_UNDERLINE.match(next_line) and not _RST_UNDERLINE.match(line):
+        if len(line) > _MAX_HEADING_CHARS:
+            if current is not None:
+                current.append(raw_line.rstrip())
+            continue
+        markdown = _markdown_heading_text(line)
+        if markdown is not None:
+            version = _heading_version(markdown, package_name, plain=False)
+        elif line and len(next_line) <= _MAX_HEADING_CHARS and _RST_UNDERLINE.match(next_line) and not _RST_UNDERLINE.match(line):
             version = _heading_version(line, package_name, plain=False)
             skip_underline = version is not None
         elif line and len(line) <= 80 and not line.startswith(("-", "*", "+")):
