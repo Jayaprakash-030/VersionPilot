@@ -21,3 +21,6 @@ FIXES.md
 build/
 dist/
 *.egg-info/
+
+# Benchmark scores, made again from the raw results by eval/benchmark/score_benchmark.py
+eval/benchmark/results/scores_*.json

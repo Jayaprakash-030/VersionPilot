@@ -41,9 +41,23 @@ Fixtures don't record `certainty`, so test `confirmed` and `possible` in the uni
 
 `eval/benchmark/real_upgrades.jsonl` holds 43 real upgrades. Each points at the commit where a project fixed its code for a breaking upgrade, so the lines that commit changed are the known answer: 604 places in all. The README's score counts the 422 that VersionPilot is built to catch. A run checks out the code from just before the fix, asks VersionPilot what would break, and compares.
 
-- The fields, how the cases were chosen and how they are scored are in [the benchmark's README](../../eval/benchmark/README.md).
-- `test_benchmark_dataset.py` checks the file's format.
-- Only the dataset is in the repo so far, not the script that runs it.
+| File in `eval/benchmark/` | Job |
+|---|---|
+| `run_benchmark.py` | Runs the cases and saves every finding to `results/raw_<mode>.jsonl` |
+| `score_benchmark.py`, `scoring.py` | Compare the findings with the answer key and print the score |
+| `results/RESULTS.md` | The latest score and what is still missed |
+| `results/false_alarm_review.json` | Findings checked by hand that are real, though the fix commit didn't touch them |
+
+```bash
+python eval/benchmark/run_benchmark.py --mode no_key
+python eval/benchmark/score_benchmark.py --mode no_key
+```
+
+- There are three modes: `no_key` (no AI), `llm_rules` (adds the AI that reads release notes) and `plain_ai` (a plain AI model without VersionPilot, to compare against). The last two need a key and cost money.
+- The first run downloads the projects and packages; later runs reuse them.
+- The projects are only read, never run.
+- The options, the fields, how the cases were chosen and how they are scored are in [the benchmark's README](../../eval/benchmark/README.md).
+- `test_benchmark_dataset.py` checks the dataset's format, `test_benchmark_scoring.py` the scoring and `test_run_benchmark.py` the AI modes, with a fake AI.
 
 ## The promotion gate
 
@@ -62,4 +76,4 @@ It checks the registry, checks the saved reports for rules extraction, migration
 ## Not built yet
 
 - Evaluations of the prompts themselves ([the plan](../EVALUATION_PLAN.md#prompt-evaluations-planned)).
-- A benchmark run with an LLM key, and one with a plain coding AI to compare against.
+- Benchmark results for `llm_rules` and `plain_ai`. The runner supports both; neither has been run with a real key.
