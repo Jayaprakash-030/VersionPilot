@@ -103,5 +103,17 @@ and there may be some incompatible changes in edge cases, especially when
         )
 
 
+    def test_fixing_a_deprecation_warning_is_not_a_deprecation(self) -> None:
+        notes = """
+- Fix deprecation warning in V1 `isinstance` check for generic models
+- Silence the DeprecationWarning raised when importing `pkg.compat`
+- Deprecate `Field.include` in favour of the new serializer options
+"""
+        self.assertEqual(
+            self._findings(notes),
+            [("deprecation", "Deprecate `Field.include` in favour of the new serializer options")],
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

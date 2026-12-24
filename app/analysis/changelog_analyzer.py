@@ -81,6 +81,11 @@ class ChangelogAnalyzer:
     _ROUTINE_BULLET = re.compile(
         r"^(?:fix(?:e[sd])?|bump(?:ed)?|docs?|typo|test(?:s|ed)?|ci|chore)\b", re.IGNORECASE
     )
+    _WARNING_FIX = re.compile(
+        r"\b(?:fix|fixe[sd]|silenc\w*|suppress\w*|avoid\w*|address\w*)\b.*\bdeprecation\s*warnings?\b"
+        r"|\bdeprecationwarnings?\b",
+        re.IGNORECASE,
+    )
     _BREAKING_SECTION = re.compile(
         r"^(?:breaking|incompatible|backwards?[- ]incompatible|removed|removals?)\b", re.IGNORECASE
     )
@@ -213,13 +218,17 @@ class ChangelogAnalyzer:
 
         Future removals are checked first, so "deprecated and will be
         removed" is a deprecation, while "Removed the deprecated X" (the
-        removal already happened) is a breaking change.
+        removal already happened) is a breaking change. A fix for a
+        deprecation warning ("Fix deprecation warning in ...", "Silence
+        DeprecationWarning from ...") is not itself a deprecation.
         """
         if self._matches_any(body, self._FUTURE_REMOVAL_PATTERNS):
             return "deprecation"
         if self._matches_any(body, self._BREAKING_PATTERNS):
             return "breaking_change"
-        if self._matches_any(body, self._DEPRECATION_PATTERNS):
+        if self._matches_any(body, self._DEPRECATION_PATTERNS) and not (
+            self._ROUTINE_BULLET.match(body) or self._WARNING_FIX.search(body)
+        ):
             return "deprecation"
         return None
 

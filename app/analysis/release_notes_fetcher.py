@@ -687,34 +687,63 @@ def _pypi_fallback_notes(info: dict) -> dict:
 # --- Main entry point ------------------------------------------------------
 
 
+_SIGNAL_WORDS = re.compile(
+    r"breaking|removed|deprecat|incompatible|no longer|drop(?:ped|s)? support|migrat",
+    re.IGNORECASE,
+)
+
+
+def _section_priority(version: Version, text: str) -> tuple[int, int]:
+    """Rank a version's notes for keeping when the joined text would be too long.
+
+    Notes that mention breaking changes, removals or deprecations come first
+    (more mentions rank higher), then major and minor releases (x.0, x.y.0)
+    before patch releases, whose notes are mostly bug fixes.
+    """
+    signal = len(_SIGNAL_WORDS.findall(text))
+    release = version.release + (0, 0)
+    is_feature_release = 1 if release[2] == 0 else 0
+    return signal, is_feature_release
+
+
 def _assemble(
     collected: _Collected, char_limit: int
 ) -> tuple[str, list[Version], dict[str, str]]:
     """Join the notes in version order, each under a "## <version>" heading, within the size limits.
 
-    Each version's text is cut to 6,000 characters. Once the whole text
-    would pass char_limit, the remaining versions are left out and returned
-    as truncated, so the caller can say so.
+    Each version's text is cut to 6,000 characters. When all of them do not
+    fit in char_limit, versions are chosen by _section_priority (notes that
+    mention breaking changes or deprecations first, then x.y.0 releases),
+    and the ones left out are returned as truncated so the caller can say so.
+    The chosen notes are still put in version order.
 
     Returns:
         The joined text, the versions left out, and the source of each version included.
     """
-    chunks: list[str] = []
-    truncated: list[Version] = []
-    sources: dict[str, str] = {}
-    total = 0
-    for version in sorted(collected.notes):
-        source, text = collected.notes[version]
+    chunks: dict[Version, str] = {}
+    for version, (_, text) in collected.notes.items():
         if len(text) > _PER_VERSION_CHAR_LIMIT:
             text = text[:_PER_VERSION_CHAR_LIMIT].rstrip() + "\n[... notes for this version cut short]"
-        chunk = f"## {version}\n{text}"
-        if chunks and total + len(chunk) > char_limit:
-            truncated.append(version)
+        chunks[version] = f"## {version}\n{text}"
+
+    ranked = sorted(
+        chunks,
+        key=lambda v: (*_section_priority(v, chunks[v]), v),
+        reverse=True,
+    )
+    chosen: set[Version] = set()
+    total = 0
+    for version in ranked:
+        size = len(chunks[version]) + 2
+        if chosen and total + size > char_limit:
             continue
-        chunks.append(chunk)
-        sources[str(version)] = source
-        total += len(chunk) + 2
-    return "\n\n".join(chunks), truncated, sources
+        chosen.add(version)
+        total += size
+
+    ordered = sorted(chosen)
+    truncated = sorted(set(chunks) - chosen)
+    sources = {str(v): collected.notes[v][0] for v in ordered}
+    return "\n\n".join(chunks[v] for v in ordered), truncated, sources
 
 
 def fetch_release_notes_for_range(

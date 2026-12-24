@@ -278,22 +278,29 @@ def test_range_uses_changelog_file_listed_by_github_api(web):
     assert result["versions_with_notes"] == ["1.5.0", "2.0.0"]
 
 
-def test_range_reports_versions_cut_for_length(web):
-    releases = json.dumps(
-        [{"tag_name": f"v1.{i}", "body": "x" * 500} for i in range(1, 6)]
-    ).encode()
+def test_range_keeps_high_signal_notes_when_cutting_for_length(web):
+    bodies = {
+        "v1.1": "Fixed a bug. " * 40,
+        "v1.2": "Removed `old_api()`; breaking change for plugins. " + "x" * 400,
+        "v1.3": "Fixed another bug. " * 30,
+        "v2.0": "New major release with a fresh layout. " + "y" * 400,
+        "v2.0.1": "Patch release. " * 35,
+    }
+    releases = json.dumps([{"tag_name": tag, "body": body} for tag, body in bodies.items()]).encode()
     web(
         {
-            "https://pypi.org/pypi/demo/json": _pypi("1.5", ["1.0", "1.1", "1.2", "1.3", "1.4", "1.5"]),
+            "https://pypi.org/pypi/demo/json": _pypi("2.0.1", ["1.0", "1.1", "1.2", "1.3", "2.0", "2.0.1"]),
             "https://api.github.com/repos/acme/demo/releases?per_page=100&page=1": releases,
         }
     )
 
     result = fetch_release_notes_for_range("demo", "1.0", char_limit=1200)
 
-    assert result["versions_with_notes"] == ["1.1", "1.2", "1.3", "1.4", "1.5"]
-    assert result["versions_truncated"] == ["1.3", "1.4", "1.5"]
-    assert "## 1.3" not in result["notes_text"]
+    assert result["versions_with_notes"] == ["1.1", "1.2", "1.3", "2.0", "2.0.1"]
+    # The breaking-change notes rank first, then the x.y.0 release; patch notes are cut.
+    assert result["versions_truncated"] == ["1.1", "1.3", "2.0.1"]
+    text = result["notes_text"]
+    assert text.index("## 1.2") < text.index("## 2.0")
 
 
 def test_range_up_to_date_and_not_found(web):
