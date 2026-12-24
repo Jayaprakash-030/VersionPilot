@@ -23,7 +23,7 @@ Most tools tell you *that* you are outdated. VersionPilot tells you:
 Real agent-mode run against `psf/requests` (trimmed):
 
 ```bash
-python -m app.main https://github.com/psf/requests --mode agent --json
+versionpilot https://github.com/psf/requests --mode agent --json
 ```
 
 ```json
@@ -61,17 +61,132 @@ asserts anything that is not backed by a collected signal.
 
 ---
 
-## Architecture
+## Install
 
-### Two modes
+VersionPilot needs Python 3.11 or newer. It isn't on PyPI yet, so install it from GitHub:
 
 ```bash
-# Deterministic V1 pipeline — fast, no LLM
-python -m app.main https://github.com/owner/repo --mode basic --json
+pip install "git+https://github.com/Jayaprakash-030/VersionPilot"
 
-# LangGraph multi-agent system — full analysis with LLM synthesis
-python -m app.main https://github.com/owner/repo --mode agent --json
+# With the MCP server for Claude Code or Cursor
+pip install "versionpilot[mcp] @ git+https://github.com/Jayaprakash-030/VersionPilot"
 ```
+
+Or from a clone, for development:
+
+```bash
+git clone https://github.com/Jayaprakash-030/VersionPilot
+cd VersionPilot
+python -m venv .venv && source .venv/bin/activate
+pip install -e ".[dev,mcp]"
+```
+
+This installs two commands: `versionpilot` (the CLI) and `versionpilot-mcp` (the MCP server).
+
+### Keys
+
+Set these in your shell. The `versionpilot` CLI also reads a `.env` file in the folder you run it from.
+
+```
+GITHUB_TOKEN=...             # needed for GitHub repo checks
+OPENAI_API_KEY=...           # needed for agent mode and exact breaking-line detection
+OPENAI_MODEL=gpt-5.4-nano    # optional; defaults to gpt-5.4-nano
+```
+
+- **GITHUB_TOKEN:** without it, GitHub's API allows only 60 unauthenticated requests an hour, and a repo check can come back with no data and a risk level of Unknown. The CLI prints a warning when it is missing. Any personal access token with public read access works.
+- **OPENAI_API_KEY:** without it, agent mode falls back to its deterministic steps, and the MCP `check_upgrade` tool returns release-note hints and import locations instead of the exact lines that would break.
+
+---
+
+## Usage
+
+### Check a local project folder
+
+Run it inside a project, or pass a folder path. VersionPilot reads every `requirements.txt` and `pyproject.toml` in the folder (skipping hidden folders, virtual environments and build output), checks each dependency against PyPI and OSV, and scores the project. It only reads files; it never installs packages or runs project code.
+
+```bash
+cd my-project
+versionpilot                 # checks the current folder
+versionpilot path/to/project --json
+```
+
+```
+Project: /home/me/my-project
+Dependency files: requirements.txt
+Dependencies: 2 (1 outdated)
+  flask 1.1.0 -> 3.1.3
+Health Score: 71.43
+Risk Level: Unknown
+Saved report: artifacts/<run_id>-local.json
+```
+
+A local folder runs in basic mode. Agent mode needs a GitHub URL; pass `--repo-path` to point it at a local checkout of that repo.
+
+### Check a GitHub repository
+
+```bash
+# Deterministic pipeline: fast, no LLM
+versionpilot https://github.com/owner/repo --mode basic --json
+
+# LangGraph multi-agent system: full analysis with LLM synthesis
+versionpilot https://github.com/owner/repo --mode agent --json
+
+# Agent mode with a local checkout instead of an automatic clone
+versionpilot https://github.com/psf/requests --mode agent --repo-path /path/to/requests --json
+```
+
+### Options
+
+```bash
+--mode basic|agent              # default: basic
+--config config/scoring_v1.yaml # scoring config (the bundled copy is used by default)
+--repo-path PATH                # local checkout for code-level scans in agent mode
+--notes-file FILE               # local changelog or release notes for agent mode
+--output report.json            # default: artifacts/<run_id>.json
+--force                         # recompute even if the report already exists
+--json                          # print the report JSON to stdout
+--debug                         # full tracebacks on agent-mode failure
+```
+
+---
+
+## MCP server (Claude Code and Cursor)
+
+`versionpilot-mcp` is a read-only [MCP](https://modelcontextprotocol.io) server over stdio. It lets a coding agent ask what would break before it upgrades a dependency. None of its tools write files, install packages or run project code; they read the project folder and query PyPI, OSV and GitHub release notes.
+
+| Tool | What it does |
+|------|--------------|
+| `health_report` | Scores a local project's dependencies: outdated packages and known vulnerabilities |
+| `scan_project` | Lists dependencies with an upgrade waiting, ranked by how much code imports them |
+| `get_breaking_changes` | Breaking changes and deprecations in a package's release notes between two versions |
+| `check_upgrade` | Which lines of the project would break if a package moved to a target version |
+| `suggest_fix` | A before/after line for one breakage (reads the file, never edits it) |
+
+It also has an `upgrade_plan` prompt that walks through upgrading one dependency with these tools.
+
+**Claude Code:**
+
+```bash
+claude mcp add versionpilot -- versionpilot-mcp
+```
+
+**Cursor:** add this to `~/.cursor/mcp.json` (all projects) or `.cursor/mcp.json` in a project:
+
+```json
+{
+  "mcpServers": {
+    "versionpilot": {
+      "command": "versionpilot-mcp"
+    }
+  }
+}
+```
+
+If `versionpilot-mcp` isn't on the editor's PATH, use the full path to it inside your virtual environment. Set `GITHUB_TOKEN` and `OPENAI_API_KEY` in the environment the editor starts the server with.
+
+---
+
+## Architecture
 
 ### LangGraph graph (agent mode)
 
@@ -105,6 +220,7 @@ app/
 │   ├── github_client.py    GitHub API calls
 │   ├── dependency_parser.py  nested requirements.txt / pyproject.toml parser
 │   ├── dependency_freshness.py  version-aware outdated detection
+│   ├── local_project.py    finds and reads dependency files in a local folder
 │   ├── vulnerability_scanner.py  OSV batch security scan
 │   └── retry.py            exponential backoff with jitter
 ├── analysis/           Phase 2 differentiator tools
@@ -121,21 +237,27 @@ app/
 │   ├── critic_node.py
 │   ├── recovery_node.py
 │   ├── report_node.py
+│   ├── migration_filter.py  dedupes and confirms migration recommendations
 │   └── llm_client.py        OpenAI Responses API wrapper
 ├── tools/              LangGraph tool wrappers
 │   ├── tool_registry.py     wraps all modules as callable tools + clone_repo
 │   └── rules_extractor.py   LLM extracts deprecation rules from release notes
-└── main.py             CLI entry point
+├── mcp_server/         read-only MCP server (versionpilot-mcp)
+│   ├── server.py            stdio server, tool and prompt registration
+│   ├── tools.py             the five MCP tools
+│   └── project.py           safe project-path and file resolution
+├── local_scan.py       local-folder analysis (versionpilot with a folder target)
+└── main.py             CLI entry point (versionpilot)
 
 config/
-  scoring_v1.yaml       scoring weights and thresholds
+  scoring_v1.yaml       scoring weights and thresholds (bundled into the package)
   model_registry.json   approved baseline registry
 
-data/
-  benchmark_repos.txt     legacy batch-run repository list
-
 eval/
-  run_eval.py             current batch evaluation runner
+  run_eval.py             batch evaluation runner
+  evaluate_*.py           focused evaluations (scanner, rules, scoring, migrations, reliability, groundedness)
+  fixtures/               evaluation fixtures
+  agent_runs/             saved agent-mode reports
   EVAL_REPORT.md          published evaluation results
 
 docs/
@@ -145,60 +267,16 @@ pipelines/
   promote_model.py         promotion gate for baseline approval
 
 tests/
-  unit/                 unit tests
-  integration/
+  unit/  integration/  behavioral/
 ```
 
 ---
 
-## How To Run
-
-### Setup
+## Evaluation
 
 ```bash
-python -m venv vpilot
-source vpilot/bin/activate
-pip install -r requirements.txt
-```
-
-Copy `.env.example` to `.env` and fill in:
-
-```
-GITHUB_TOKEN=...             # required for all modes
-OPENAI_API_KEY=...           # required for agent mode and rules extraction evals
-OPENAI_MODEL=gpt-5.4-nano    # optional override; defaults to gpt-5.4-nano
-```
-
-### Basic mode (no LLM required)
-
-```bash
-python -m app.main https://github.com/psf/requests --mode basic --json
-```
-
-### Agent mode (LangGraph + LLM)
-
-```bash
-# Auto-clones the repo for deprecated API scanning
-python -m app.main https://github.com/psf/requests --mode agent --json
-
-# Or provide a local path to skip the clone
-python -m app.main https://github.com/psf/requests --mode agent --repo-path /path/to/requests --json
-```
-
-### Other options
-
-```bash
---config config/scoring_v1.yaml   # scoring config (default)
---output report.json              # save to file (default: artifacts/<run_id>.json)
---force                           # recompute even if artifact exists
---json                            # print JSON to stdout
-```
-
-### Evaluation
-
-```bash
-# Existing batch runner
-python -m eval.run_eval --repos-file data/benchmark_repos.txt --output eval/eval_report.json
+# Batch runner: pass a text file with one GitHub repository URL per line
+python -m eval.run_eval --repos-file my_repos.txt --output eval/eval_report.json
 ```
 
 The focused portfolio evaluation plan is documented in
@@ -222,7 +300,7 @@ The completed baseline is published in [eval/EVAL_REPORT.md](eval/EVAL_REPORT.md
 | Post-migration tests | 3 / 3 tests passed |
 | Reliability scenarios | 10 / 10 scenarios passed |
 
-### MLOps Baseline
+## MLOps Baseline
 
 The current approved system baseline is recorded in
 [config/model_registry.json](config/model_registry.json). The model card is in
@@ -232,7 +310,7 @@ Run the promotion gate before approving changes to prompts, scoring weights,
 model configuration, or evaluation behavior:
 
 ```bash
-vpilot/bin/python -m pipelines.promote_model
+python -m pipelines.promote_model
 ```
 
 The gate validates the registry, checks the current evaluation artifacts, and
@@ -243,8 +321,9 @@ runs focused evaluation unit tests.
 ## Testing
 
 ```bash
-vpilot/bin/python -m pytest tests/ -v        # all tests
-vpilot/bin/python -m pytest tests/unit/ -v   # unit only
+pip install -e ".[dev,mcp]"
+pytest                 # all tests (testpaths is set to tests/)
+pytest tests/unit -v   # unit only
 ```
 
 ---
@@ -292,4 +371,12 @@ All LLM nodes have deterministic fallbacks — agent mode degrades gracefully wh
 - Release notes are fetched for the **latest PyPI version**, not the version pinned in requirements. Deprecation findings may include symbols not relevant until the user actually upgrades.
 - Auto-clone uses `--depth=1` (sufficient for AST scanning, no full git history).
 - Deprecated API scanning does not resolve symbols introduced only through wildcard imports such as `from package import *`.
+- Release notes only reach back over a package's newest 30 GitHub releases, so changes in older majors can be missed (for example, pydantic 1.10 to 2.0).
+- A local folder runs in basic mode only; agent mode needs a GitHub URL.
 - npm / non-Python ecosystems not yet supported.
+
+---
+
+## License
+
+MIT. See [LICENSE](LICENSE).
