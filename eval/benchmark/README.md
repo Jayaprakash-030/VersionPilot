@@ -2,7 +2,7 @@
 
 `real_upgrades.jsonl` holds 43 real cases where a public Python project fixed its code for a breaking or deprecating dependency upgrade. Each case points at the commit where the developers made the fix, so the lines they changed are a known answer. The benchmark runs VersionPilot on the project as it was just before that commit and checks whether it flags the same lines.
 
-The runner is not built yet. This folder only holds the dataset and how it will be scored.
+`run_benchmark.py` runs it, `score_benchmark.py` scores it, and the latest numbers are in `results/RESULTS.md`.
 
 ## Cases
 
@@ -100,11 +100,26 @@ Only references and one-line excerpts are stored, never copies of the projects.
 - `dispatch-pydantic2` holds 168 of the 422 in-scope sites. Report in-scope recall with and without it, so one large case doesn't decide the headline.
 - `redash-flask3` labels `werkzeug.utils.safe_join`, a Werkzeug API, because the same commit moved Werkzeug to 3.1. A scan of the Flask upgrade alone may not see it.
 
-## Scoring plan
+## Running it
+
+```
+pip install -e ".[api-diff]"
+python3 eval/benchmark/run_benchmark.py --mode no_key
+python3 eval/benchmark/score_benchmark.py --mode no_key
+```
+
+- `--mode no_key` (default) uses no AI: the old-vs-new API comparison plus release-note hints. Findings are tagged `confirmed`, `possible` (matched by method name only) or `notes_hint`, and each is scored on its own and added together.
+- `--mode llm_rules` adds VersionPilot's AI rules extraction from the release notes, and `--mode plain_ai` is the plain coding AI baseline. Both need a key in the environment (`VERSIONPILOT_LLM_API_KEY` with `VERSIONPILOT_LLM_PROVIDER`, or `OPENAI_API_KEY` / `ANTHROPIC_API_KEY`).
+- `--cases id1 id2` runs only those cases. Checkouts go to `~/.cache/versionpilot-bench/repos` (or `--repos-dir`); they are only read, never run.
+- Version labels become exact releases: the newest release in the `from_version` series and the first release in the `to_version` series (numpy `1.26` to `2.0` is 1.26.4 to 2.0.0).
+- Results go to `results/raw_<mode>.jsonl` and `results/scores_<mode>.json`, each tagged with `PROMPTS_VERSION`, the VersionPilot commit and the griffe version.
+- `results/false_alarm_review.json` lists findings checked by hand that match no labelled site but are real uses of a removed or deprecated API; the scorer doesn't count those as false alarms.
+
+## Scoring
 
 For each case:
 
-1. Check out `base_commit` and pin `package` to `to_version` for the scan.
+1. Check out `base_commit`.
 2. Run VersionPilot for that one package upgrade, `from_version` to `to_version`.
 3. A finding is a caught break when its file matches a ground-truth site and its line falls inside `before_lines`, allowing 2 lines either side.
 4. **In-scope recall** (the headline number): caught sites divided by sites with `in_scope: true`.
