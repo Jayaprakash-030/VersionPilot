@@ -1,3 +1,13 @@
+"""Wires the six agent nodes into one LangGraph workflow and runs it for a repository.
+
+LangGraph is a library for wiring the steps of an AI workflow into a graph; a
+node is one step, and the state is the shared dictionary every node reads and
+updates. The order is planner, evidence, scoring, critic, then either report
+(the end) or recovery, which loops back to scoring. Every node is timed. The
+graph is built once when this file is imported. Main entry points: run_graph
+(used by the CLI in app/main.py) and build_graph.
+"""
+
 import time
 from langgraph.graph import END, START, StateGraph
 
@@ -16,7 +26,17 @@ from app.agents.state import VersionPilotState, create_initial_state
 
 
 def should_retry_or_report(state: VersionPilotState) -> str:
-    """Route to report on critic pass or retry limit, otherwise to recovery."""
+    """Choose the step after the critic: "report" if it passed or two retries are used up, else "recovery".
+
+    This is the graph's only branch point. Because the limit is
+    retry_count >= 2, the recovery loop can run at most twice before the
+    report is written anyway (marked unverified if the critic never passed).
+
+    Reads state keys: critic_passed, retry_count.
+
+    Returns:
+        The name of the next node, "report" or "recovery".
+    """
     if state.get("critic_passed"):
         return "report"
     if state.get("retry_count", 0) >= 2:
@@ -25,9 +45,23 @@ def should_retry_or_report(state: VersionPilotState) -> str:
 
 
 def with_timing(node_name, function):
-    """Wrap a graph node to record its wall-clock duration in telemetry."""
+    """Wrap a node function so its running time is added to telemetry["node_timings_ms"].
+
+    Args:
+        node_name: The key to store the time under, for example "scoring".
+        function: The node function to wrap.
+
+    Returns:
+        A new node function that runs the original and records its time.
+    """
 
     def wrapped(state):
+        """Run the node, then add its elapsed milliseconds to its timing entry.
+
+        Times add up when a node runs more than once (scoring and critic run
+        again after each recovery). Uses the node's own returned telemetry if
+        it sent one, otherwise the state's, and always returns telemetry.
+        """
         t0 = time.perf_counter()
         updates = function(state) or {}
         elapsed_ms = (time.perf_counter() - t0) * 1000.0
@@ -49,7 +83,17 @@ def with_timing(node_name, function):
 
 
 def build_graph() -> StateGraph:
-    """Assemble and compile the VersionPilot LangGraph agent workflow."""
+    """Assemble the six nodes and their connections, then compile them into a runnable graph.
+
+    Edges: start to planner, planner to evidence, evidence to scoring, scoring
+    to critic, critic to report or recovery (decided by
+    should_retry_or_report), recovery back to scoring, and report to the end.
+    Each node is wrapped by with_timing.
+
+    Returns:
+        The compiled graph, ready for .invoke(state). (The type hint says
+        StateGraph, but the value is LangGraph's compiled graph object.)
+    """
     graph = StateGraph(VersionPilotState)
 
     graph.add_node("planner", with_timing("planner", planner_node))
@@ -86,7 +130,23 @@ def run_graph(
     config_version: str = "config/scoring_v1.yaml",
     run_id: str = "",
 ) -> dict:
-    """Run the compiled agent graph for a repository and return final state."""
+    """Run the whole agent pipeline for one repository and return the final state.
+
+    Builds a blank starting state, runs the compiled graph with tracing labels
+    (a run name, tags and the repo URL and run id as metadata, used by
+    LangSmith, a tool for recording LLM runs), then stores the total running
+    time in telemetry["total_wall_ms"]. Called by the CLI in app/main.py.
+
+    Args:
+        repo_url: GitHub URL of the repository to analyze.
+        repo_path: Optional local copy of the repo; "" lets the evidence node
+            clone it.
+        config_version: Path to the scoring YAML file.
+        run_id: Optional run id; a random one is made when it is "".
+
+    Returns:
+        The final state dictionary, including final_report and telemetry.
+    """
     initial_state = create_initial_state(
         repo_url, repo_path, config_version, run_id=run_id
     )

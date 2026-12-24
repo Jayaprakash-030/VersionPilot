@@ -1,3 +1,14 @@
+"""A small wrapper around the OpenAI API that every LLM-using step shares, plus token and cost tracking.
+
+LLM means large language model. The planner, critic and report nodes, the
+migration filter (inside the evidence node) and the release-note rules
+extractor all call the model through LLMClient. It retries failed calls,
+counts tokens and estimates cost; merge_llm_usage then adds those numbers to
+the run's telemetry in the shared state. Settings come from environment
+variables (OPENAI_API_KEY, OPENAI_MODEL), loaded from a .env file on import.
+Main entry points: LLMClient and merge_llm_usage.
+"""
+
 from __future__ import annotations
 
 import os
@@ -13,7 +24,24 @@ from langsmith import traceable
 
 
 class LLMClient:
-    """Thin OpenAI wrapper used by planner, critic, report, and extraction nodes."""
+    """A thin OpenAI wrapper used by the planner, critic and report nodes, the migration filter and the rules extractor.
+
+    One instance keeps running totals for all the calls made through it.
+
+    Attributes:
+        DEFAULT_MODEL: Model used when OPENAI_MODEL is not set.
+        MAX_RETRIES: How many times a call is tried before giving up.
+        RETRY_BASE_DELAY: Seconds to wait after the first failure; the wait
+            doubles after each further failure.
+        INPUT_USD_PER_1M: Assumed price in US dollars per million input tokens.
+        OUTPUT_USD_PER_1M: Assumed price in US dollars per million output tokens.
+        model: The model name this instance sends requests to.
+        client: The underlying OpenAI SDK client.
+        total_input_tokens: Input tokens used so far by this instance.
+        total_output_tokens: Output tokens used so far by this instance.
+        last_model_used: Model name of the last successful call, "" before one.
+        cost: Estimated US dollar cost of all calls so far by this instance.
+    """
 
     DEFAULT_MODEL = "gpt-5.4-nano"
     MAX_RETRIES = 3
@@ -22,7 +50,12 @@ class LLMClient:
     OUTPUT_USD_PER_1M = 1.25
 
     def __init__(self, model: Optional[str] = None) -> None:
-        """Initialize the OpenAI client and per-run usage counters."""
+        """Create the OpenAI client and set this instance's usage counters to zero.
+
+        Args:
+            model: Model name to use; if None, uses the OPENAI_MODEL
+                environment variable, then DEFAULT_MODEL.
+        """
         self.model = model or os.environ.get("OPENAI_MODEL", self.DEFAULT_MODEL)
         self.client = OpenAI(api_key=os.environ.get("OPENAI_API_KEY"))
         self.total_input_tokens: int = 0
@@ -37,7 +70,25 @@ class LLMClient:
         user_prompt: str,
         max_tokens: int = 1024,
     ) -> str:
-        """Call OpenAI Responses API and return plain output text."""
+        """Send one prompt to the OpenAI Responses API and return the reply as plain text.
+
+        Tries up to MAX_RETRIES times, waiting 1, then 2 seconds between
+        tries. After each successful call it adds the token counts and
+        updates the cost estimate. The @traceable decorator records each call
+        in LangSmith (a tool for recording LLM runs) when tracing is set up.
+
+        Args:
+            system_prompt: Instructions that tell the model its role and the
+                answer format.
+            user_prompt: The data for this particular request.
+            max_tokens: Most tokens the reply may use.
+
+        Returns:
+            The model's reply text.
+
+        Raises:
+            RuntimeError: If every try failed; the message includes the last error.
+        """
         last_exc: Optional[Exception] = None
 
         for attempt in range(self.MAX_RETRIES):
@@ -62,7 +113,7 @@ class LLMClient:
         )
 
     def _track_usage(self, response: object) -> None:
-        """Accumulate input and output token counts from an API response."""
+        """Add the input and output token counts from one API response to this instance's totals."""
         usage = getattr(response, "usage", None)
         if not usage:
             return
@@ -71,17 +122,21 @@ class LLMClient:
 
     @classmethod
     def estimate_cost_usd(cls, input_tokens: int, output_tokens: int) -> float:
-        """Estimate USD cost from input and output token counts."""
+        """Estimate the US dollar cost of the given token counts using the class's per-million prices."""
         return (input_tokens / 1_000_000 * cls.INPUT_USD_PER_1M) + (
             output_tokens / 1_000_000 * cls.OUTPUT_USD_PER_1M
         )
 
     def _cost_per_run(self, input_tokens: int, output_tokens: int) -> None:
-        """Update the client's estimated cost for the current token totals."""
+        """Set self.cost to the estimated cost of the given token totals (despite the name, this covers all calls by this instance, not a whole run)."""
         self.cost = self.estimate_cost_usd(input_tokens, output_tokens)
 
     def _extract_text(self, response: object) -> str:
-        """Pull plain text content out of an OpenAI Responses API payload."""
+        """Get the reply text out of an API response.
+
+        Uses the response's ready-made output_text when it has one; otherwise
+        joins every text piece found in its output items.
+        """
         output_text = getattr(response, "output_text", None)
         if isinstance(output_text, str):
             return output_text
@@ -96,16 +151,30 @@ class LLMClient:
 
     @classmethod
     def is_available(cls) -> bool:
-        """Returns True if an OpenAI API key appears to be configured."""
+        """Return True if the OPENAI_API_KEY environment variable is set (it does not check that the key works).
+
+        Every LLM-using step calls this first and uses its non-LLM fallback
+        when it returns False.
+        """
         return bool(os.environ.get("OPENAI_API_KEY"))
 
 
 def merge_llm_usage(telemetry: dict, llm: LLMClient) -> dict:
-    """Add one client's cumulative usage into run telemetry and recompute cost.
+    """Add one client's token totals to the run's telemetry and recompute the run's estimated cost.
 
-    Call once per LLMClient instance (after all of its calls). Recomputes
-    estimated_cost_usd from state token totals so multi-call clients are not
-    double-counted.
+    Call this once per LLMClient instance, after all of its calls, because
+    the client's totals already include every call it made; calling it twice
+    would count them twice. The cost is worked out again from the run's
+    combined token totals rather than added up. The "model" field is set to
+    this client's model, so the last client merged wins.
+
+    Args:
+        telemetry: The run's current telemetry dict (not changed).
+        llm: The client whose usage to add.
+
+    Returns:
+        A new telemetry dict with updated input_tokens, output_tokens, model
+        and estimated_cost_usd.
     """
     updated = dict(telemetry)
     updated["input_tokens"] = (

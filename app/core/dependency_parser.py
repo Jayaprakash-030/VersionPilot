@@ -1,3 +1,13 @@
+"""Find and read a project's dependency files (requirements.txt and pyproject.toml).
+
+Turns the text of these files into DependencySpec records (package name plus
+version). The parse_* functions work on text and are shared with the
+local-folder scan (local_project.py). fetch_dependencies downloads the files
+from a GitHub repository through the GitHub API and is used by the V1
+pipeline. Main entry points: fetch_dependencies, parse_requirements_specs and
+parse_pyproject_specs.
+"""
+
 from __future__ import annotations
 
 import base64
@@ -14,7 +24,11 @@ from .retry import RetryError, run_with_retry
 
 
 class DependencyParserError(Exception):
-    """Raised when dependency manifests cannot be fetched or parsed."""
+    """Raised when dependency files cannot be fetched or parsed.
+
+    A "manifest" in this file means a dependency file (requirements.txt or
+    pyproject.toml).
+    """
     pass
 
 
@@ -23,7 +37,10 @@ MAX_MANIFEST_FILES = 20
 
 
 def _github_headers() -> dict[str, str]:
-    """Build GitHub API headers, using a token when available."""
+    """Build the headers for GitHub API requests, adding the GITHUB_TOKEN environment variable as a login when it is set.
+
+    A token raises GitHub's rate limit and allows private repos.
+    """
     headers = {
         "Accept": "application/vnd.github+json",
         "User-Agent": "ai-health-inspector/0.1",
@@ -35,7 +52,20 @@ def _github_headers() -> dict[str, str]:
 
 
 def _extract_name_version(dep: str) -> DependencySpec | None:
-    """Parse a requirement string into a DependencySpec name and version."""
+    """Split one requirement line, such as "requests[socks]>=2.0; python_version>'3.8'", into name and version.
+
+    Steps: drop everything after ";" (environment markers, conditions on
+    when the package applies); split at the first operator found, checked in
+    the order ==, >=, <=, ~=, !=, >, <; and drop any "[extras]" from the name.
+    Whatever follows the operator becomes the version, so "pkg>=1.0,<2.0"
+    gives version "1.0,<2.0" and "pkg!=1.5" gives "1.5". Names are not
+    lower-cased, and URL forms like "pkg @ https://..." keep the whole text as
+    the name.
+
+    Returns:
+        A DependencySpec, or None for a blank line or a line with an operator
+        but no name.
+    """
     base = dep.split(";", 1)[0].strip()
     if not base:
         return None
@@ -58,7 +88,12 @@ def _extract_name_version(dep: str) -> DependencySpec | None:
 
 
 def parse_requirements_specs(requirements_text: str) -> list[DependencySpec]:
-    """Parse requirements.txt text into unique DependencySpec entries."""
+    """Turn the text of a requirements.txt file into a list of dependencies, one per package name.
+
+    Blank lines, comments ("#") and option lines that include other files or
+    editable installs (-r, -c, -e and their long forms) are skipped. If a name
+    appears twice, only the first line is kept.
+    """
     specs: list[DependencySpec] = []
     seen_names: set[str] = set()
 
@@ -79,12 +114,23 @@ def parse_requirements_specs(requirements_text: str) -> list[DependencySpec]:
 
 
 def parse_requirements_text(requirements_text: str) -> list[str]:
-    """Parse requirements.txt text into a list of dependency names."""
+    """Return just the package names from requirements.txt text (a thin wrapper over parse_requirements_specs)."""
     return [spec.name for spec in parse_requirements_specs(requirements_text)]
 
 
 def parse_pyproject_specs(pyproject_text: str) -> list[DependencySpec]:
-    """Parse pyproject.toml text into unique DependencySpec entries."""
+    """Turn the text of a pyproject.toml file into a list of dependencies, one per package name.
+
+    It reads three places, in this order: [project] dependencies, every group
+    in [project.optional-dependencies], and [tool.poetry.dependencies]
+    (Poetry is another Python packaging tool; its "python" entry is skipped).
+    The first time a name appears wins. Poetry versions are kept as written,
+    for example "^1.2", which the freshness check cannot compare.
+
+    Raises:
+        DependencyParserError: If the text is not valid TOML (the config
+            file format pyproject.toml uses).
+    """
     try:
         data = tomllib.loads(pyproject_text)
     except tomllib.TOMLDecodeError as exc:
@@ -94,7 +140,7 @@ def parse_pyproject_specs(pyproject_text: str) -> list[DependencySpec]:
     seen_names: set[str] = set()
 
     def _add_raw_dep(raw_dep: str) -> None:
-        """Add a raw dependency string to the specs list if not already seen."""
+        """Parse one requirement string and add it to the results unless that name is already there."""
         spec = _extract_name_version(raw_dep)
         if spec and spec.name not in seen_names:
             specs.append(spec)
@@ -139,12 +185,20 @@ def parse_pyproject_specs(pyproject_text: str) -> list[DependencySpec]:
 
 
 def parse_pyproject_text(pyproject_text: str) -> list[str]:
-    """Parse pyproject.toml text into a list of dependency names."""
+    """Return just the package names from pyproject.toml text (a thin wrapper over parse_pyproject_specs)."""
     return [spec.name for spec in parse_pyproject_specs(pyproject_text)]
 
 
 def _fetch_file_content(repo_url: str, path: str, timeout_seconds: int = 8) -> str:
-    """Fetch and decode a file's contents from the GitHub Contents API."""
+    """Download one file from a GitHub repo and return its text.
+
+    GitHub's Contents API sends the file base64-encoded (binary-safe text
+    encoding), so this decodes it to UTF-8 text. It reads the default branch.
+
+    Raises:
+        RetryError: If the request fails (any HTTP error, including 404,
+            arrives wrapped this way).
+    """
     ref = parse_repo_url(repo_url)
     api_url = f"https://api.github.com/repos/{ref.owner}/{ref.repo}/contents/{path}"
 
@@ -154,6 +208,7 @@ def _fetch_file_content(repo_url: str, path: str, timeout_seconds: int = 8) -> s
     )
 
     def _operation() -> dict:
+        """Send the request once and return the decoded JSON reply."""
         with urlopen(request, timeout=timeout_seconds) as response:
             return json.loads(response.read().decode("utf-8"))
 
@@ -165,7 +220,11 @@ def _fetch_file_content(repo_url: str, path: str, timeout_seconds: int = 8) -> s
 
 
 def _fetch_default_branch(repo_url: str, timeout_seconds: int = 8) -> str:
-    """Fetch the repository's default branch name from GitHub."""
+    """Ask GitHub for the repo's default branch name, falling back to "main" if the reply has none.
+
+    Raises:
+        RetryError: If the request fails.
+    """
     ref = parse_repo_url(repo_url)
     api_url = f"https://api.github.com/repos/{ref.owner}/{ref.repo}"
 
@@ -175,6 +234,7 @@ def _fetch_default_branch(repo_url: str, timeout_seconds: int = 8) -> str:
     )
 
     def _operation() -> dict:
+        """Send the request once and return the decoded JSON reply."""
         with urlopen(request, timeout=timeout_seconds) as response:
             return json.loads(response.read().decode("utf-8"))
 
@@ -187,7 +247,17 @@ def _discover_dependency_manifest_paths(
     repo_url: str,
     timeout_seconds: int = 8,
 ) -> list[str]:
-    """Discover requirements.txt and pyproject.toml paths in a GitHub repo tree."""
+    """List the paths of every requirements.txt and pyproject.toml in a GitHub repo.
+
+    Looks up the default branch, then fetches its full file tree in one
+    request and keeps files with those exact names. Paths are sorted
+    alphabetically and capped at MAX_MANIFEST_FILES (20). Unlike the local
+    scan, nothing is skipped (virtual environments or vendored folders are
+    included) and ordering is plain alphabetical, not by depth.
+
+    Raises:
+        RetryError: If either GitHub request fails.
+    """
     ref = parse_repo_url(repo_url)
     default_branch = _fetch_default_branch(repo_url, timeout_seconds=timeout_seconds)
     api_url = (
@@ -201,6 +271,7 @@ def _discover_dependency_manifest_paths(
     )
 
     def _operation() -> dict:
+        """Send the request once and return the decoded JSON reply."""
         with urlopen(request, timeout=timeout_seconds) as response:
             return json.loads(response.read().decode("utf-8"))
 
@@ -217,7 +288,11 @@ def _discover_dependency_manifest_paths(
 
 
 def _merge_dependency_specs(spec_groups: list[list[DependencySpec]]) -> list[DependencySpec]:
-    """Merge dependency spec lists while keeping the first occurrence of each name."""
+    """Join several dependency lists into one, keeping only the first entry for each package name.
+
+    Also used by local_project.py, even though the leading underscore marks
+    it as private to this file.
+    """
     merged: list[DependencySpec] = []
     seen_names: set[str] = set()
     for specs in spec_groups:
@@ -229,7 +304,27 @@ def _merge_dependency_specs(spec_groups: list[list[DependencySpec]]) -> list[Dep
 
 
 def fetch_dependencies(repo_url: str, timeout_seconds: int = 8) -> list[DependencySpec]:
-    """Fetch and merge dependency specs from manifests in a GitHub repository."""
+    """Download and parse every dependency file in a GitHub repo and merge the results.
+
+    Called by the V1 pipeline. It finds the files with
+    _discover_dependency_manifest_paths, downloads each with
+    _fetch_file_content, parses it, and merges with _merge_dependency_specs.
+    Individual failures are collected as error messages rather than stopping.
+
+    Returns:
+        The merged dependency list if at least one file was downloaded (even
+        if that list is empty). An empty list if no dependency files were
+        found and nothing failed.
+
+    Raises:
+        DependencyParserError: If no file could be downloaded and at least one
+            error happened; the message joins all the errors.
+        GitHubClientError: If the URL is not a valid GitHub URL (not caught here).
+
+    Note: the "404 means no files" branches only trigger on a bare HTTPError.
+    In normal use run_with_retry wraps a 404 in RetryError, so a 404 is
+    recorded as an error instead.
+    """
     dependency_groups: list[list[DependencySpec]] = []
     manifest_available = False
     errors: list[str] = []
@@ -283,6 +378,10 @@ def fetch_dependencies(repo_url: str, timeout_seconds: int = 8) -> list[Dependen
 
 
 def fetch_dependency_metrics(repo_url: str, timeout_seconds: int = 8) -> DependencyMetrics:
-    """Fetch dependency counts for a repo with outdated count left at zero."""
+    """Count a GitHub repo's dependencies, leaving the outdated count at 0 (no PyPI lookups are made).
+
+    Not used by the pipeline, which builds DependencyMetrics itself; only
+    kept as a helper.
+    """
     dependencies = fetch_dependencies(repo_url, timeout_seconds=timeout_seconds)
     return DependencyMetrics(total_dependencies=len(dependencies), outdated_dependencies=0)

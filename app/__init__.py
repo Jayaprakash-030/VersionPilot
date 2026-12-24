@@ -1,0 +1,1 @@
+"""VersionPilot: checks a project's dependencies (outside libraries) before an upgrade and reports what may break, with a CLI (main.py), a local-folder scan (local_scan.py), core checks (core/), upgrade analysis (analysis/), a LangGraph agent pipeline (agents/) and an MCP server (mcp_server/)."""

@@ -1,3 +1,12 @@
+"""Turn upgrade findings into an ordered to-do list (a migration plan) for the developer.
+
+It combines two inputs: deprecated API uses found in the code by
+deprecated_api_scanner.py, and breaking changes found in release notes by
+changelog_analyzer.py. It runs at the end of the evidence step in the agent
+pipeline (through the tool registry's generate_migration_plan), and the plan
+goes into the final report. Main entry point: MigrationPlanner.generate_plan.
+"""
+
 from __future__ import annotations
 
 from pathlib import Path
@@ -5,7 +14,13 @@ from typing import Any, Dict, List
 
 
 class MigrationPlanner:
-    """Baseline deterministic migration planner from detected findings."""
+    """Build a short, ordered migration plan from scanner and changelog findings using fixed rules (no AI model).
+
+    Code fixes come first (priority 1), then breaking changes to review
+    (priority 2). Limits keep the plan readable: at most 8 breaking-change
+    steps in total, at most 3 per package, and at most 3 example locations
+    shown per code fix.
+    """
 
     _MAX_BREAKING_STEPS = 8
     _MAX_BREAKING_PER_PACKAGE = 3
@@ -16,7 +31,22 @@ class MigrationPlanner:
         deprecated_findings: list[dict[str, Any]],
         breaking_change_analysis: dict[str, Any],
     ) -> Dict[str, Any]:
-        """Build an ordered migration plan from deprecated API and breaking-change findings."""
+        """Build the migration plan: deprecated-API fixes first, then the most concrete breaking changes to review.
+
+        Only changelog findings with category "breaking_change" become steps;
+        "deprecation" findings from the changelog are not used here. Breaking
+        changes are ranked by _breaking_rank, repeated texts are dropped, and
+        the per-package and total limits are applied.
+
+        Args:
+            deprecated_findings: Finding dicts from the deprecated API scanner.
+            breaking_change_analysis: A dict whose "findings" list holds
+                changelog findings, each tagged with its package and versions.
+
+        Returns:
+            A dict with ``total_steps``, ``effort_level`` ("low", "medium" or
+            "high") and ``steps`` (the ordered list of step dicts).
+        """
         steps: List[Dict[str, Any]] = []
         steps.extend(self._build_deprecated_steps(deprecated_findings))
 
@@ -78,7 +108,12 @@ class MigrationPlanner:
     def _build_deprecated_steps(
         self, deprecated_findings: list[dict[str, Any]]
     ) -> list[dict[str, Any]]:
-        """Collapse duplicate AST findings into polished, user-facing steps."""
+        """Merge scanner findings that share package, deprecated name and replacement into one step each.
+
+        Each step lists how many distinct places use the name, up to 3 sample
+        locations ("file:line"), and keeps the file and line of the first one.
+        Steps come out in the order their first finding appeared.
+        """
         groups: dict[tuple[str, str, str], dict[str, Any]] = {}
         order: list[tuple[str, str, str]] = []
 
@@ -148,7 +183,13 @@ class MigrationPlanner:
         locations: list[str],
         occurrence_count: int,
     ) -> str:
-        """Build a readable action sentence for a verified deprecated-API finding."""
+        """Write the instruction sentence for one deprecated-API step.
+
+        With no replacement it says to review the use. With a replacement
+        that is a bare name it says "Replace ... with ...". With a replacement
+        that is already a sentence, it uses that sentence as is. Each version
+        ends with where the uses are.
+        """
         location_suffix = self._location_suffix(locations, occurrence_count)
         if not replacement:
             return (
@@ -167,6 +208,7 @@ class MigrationPlanner:
         return f"{base}{location_suffix}"
 
     def _location_suffix(self, locations: list[str], occurrence_count: int) -> str:
+        """Build the bracketed "where" text, such as " (at a/b.py:3)" or " (5 occurrences; e.g. ...)", showing at most 3 locations."""
         if not locations:
             if occurrence_count > 1:
                 return f" ({occurrence_count} occurrences)"
@@ -184,6 +226,7 @@ class MigrationPlanner:
 
     @staticmethod
     def _format_location(file_path: str, line: int) -> str:
+        """Format a location as "short/path.py:line" (no line part if the line is 0); return "" for an unknown file."""
         short = MigrationPlanner._short_path(file_path)
         if short == "<unknown>":
             return ""
@@ -193,7 +236,7 @@ class MigrationPlanner:
 
     @staticmethod
     def _short_path(file_path: str) -> str:
-        """Keep the last few path parts so temp clone prefixes stay readable."""
+        """Keep only the last 3 parts of a file path, so long temporary-folder prefixes do not clutter the plan."""
         if not file_path or file_path == "<unknown>":
             return "<unknown>"
         parts = Path(file_path).parts
@@ -203,7 +246,7 @@ class MigrationPlanner:
 
     @staticmethod
     def _looks_like_bare_symbol(text: str) -> bool:
-        """True when replacement is a symbol/path, not a full instruction sentence."""
+        """Return True when a replacement is a bare name like ``pkg.new_func`` (no spaces), not a full instruction sentence."""
         cleaned = text.strip().strip("`")
         if not cleaned or " " in cleaned:
             return False
@@ -213,7 +256,12 @@ class MigrationPlanner:
         return True
 
     def _breaking_rank(self, item: dict[str, Any]) -> int:
-        """Prefer concrete API/runtime removals when capping noisy regex hits."""
+        """Score a changelog finding so the most concrete ones are kept when the list is cut short.
+
+        Points are added for code in backticks (+3), a Python or PyPy mention
+        (+3), the words "method", "api" or "support" (+2) and a web link (+1);
+        mentions of release assets or "github releases" lose 2. Higher is better.
+        """
         text = str(item.get("text", ""))
         score = 0
         if "`" in text:
@@ -230,7 +278,7 @@ class MigrationPlanner:
         return score
 
     def _estimate_effort(self, step_count: int) -> str:
-        """Estimate migration effort as low, medium, or high from step count."""
+        """Label the effort from the number of steps: 0 to 2 is "low", 3 to 6 is "medium", more is "high"."""
         if step_count <= 2:
             return "low"
         if step_count <= 6:

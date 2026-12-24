@@ -1,3 +1,15 @@
+"""The evidence node: runs every data-gathering tool for the repo and stores what it found.
+
+In LangGraph (a library for wiring the steps of an AI workflow into a graph), a
+node is one step and the state is the shared dictionary every node reads and
+updates. This node runs after the planner node and before the scoring node. It
+reads repo_url, repo_path and agent_plan; collects GitHub, dependency and
+vulnerability numbers, release notes, breaking changes, deprecated-API use in
+the code and a migration plan; and writes them to the state with a provenance
+record (where each piece came from and whether it worked). Main entry point:
+evidence_node.
+"""
+
 from __future__ import annotations
 
 import shutil
@@ -16,7 +28,35 @@ def _now_iso() -> str:
 
 
 def evidence_node(state: VersionPilotState) -> dict:
-    """Deterministic node: runs all tools, populates state signals, tracks provenance."""
+    """Run all the evidence tools in order and return the collected signals.
+
+    Most steps are plain rules, but two can call an LLM (large language
+    model): the rules extractor, which reads release notes for deprecated
+    APIs, and the migration filter. Each step is logged in
+    provenance, and a failure is recorded instead of stopping the run.
+    Steps, in order:
+    1. Run the V1 pipeline: GitHub activity, dependency counts, vulnerabilities.
+    2. Fetch the repo's dependency names and versions.
+    3. For each dependency, fetch release notes; if there are any, have the
+       LLM extract deprecation rules and scan the notes for breaking changes.
+    4. Scan the code for deprecated-API use with the extracted rules, unless
+       the planner listed "deprecated_api_scan" in skip_steps. With no
+       repo_path, the repo is cloned to a temporary folder first and deleted
+       after the scan.
+    5. Gather all breaking-change findings into one summary.
+    6. Build a migration plan, then let the migration filter drop noisy
+       steps, and work out migration_analysis_completeness.
+
+    Reads state keys: repo_url, repo_path, config_version, agent_plan,
+    provenance, failed_steps, migration_analysis_failed_steps, agent_trace,
+    telemetry.
+
+    Returns:
+        A dict with repo_metrics, dependency_metrics, security_metrics,
+        deprecated_findings, breaking_change_analysis, migration_plan,
+        migration_analysis_completeness, migration_analysis_failed_steps,
+        provenance, failed_steps, agent_trace and telemetry.
+    """
     registry = ToolRegistry()
     extractor = RulesExtractor()  # handles LLM unavailability internally
 
@@ -31,7 +71,12 @@ def evidence_node(state: VersionPilotState) -> dict:
     telemetry = dict(state.get("telemetry") or {})
 
     def record_migration_check(step: str, status: str) -> None:
-        """Track migration-analysis step outcomes for completeness scoring."""
+        """Count one migration-related check toward the migration completeness score.
+
+        "skipped" is not counted at all. "ok", "up_to_date" and
+        "no_notes_available" count as complete; any other status counts as
+        failed and adds the step name to the migration failed-steps list.
+        """
         nonlocal migration_checks_total, migration_checks_complete
         if status == "skipped":
             return

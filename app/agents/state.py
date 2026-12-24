@@ -1,9 +1,70 @@
+"""The shared state record that every step of the agent pipeline reads and updates.
+
+LangGraph (a library for wiring the steps of an AI workflow into a graph) passes
+one dictionary, the "state", from node to node (a node is one step in that
+graph). This file defines the shape of that dictionary and builds the blank
+starting copy. Main entry points: VersionPilotState and create_initial_state,
+which graph.run_graph calls before the planner node runs.
+"""
+
 import uuid
 from typing import NotRequired, TypedDict
 
 
 class VersionPilotState(TypedDict):
-    """Shared LangGraph state for a VersionPilot agent analysis run."""
+    """The shared dictionary that carries one analysis run through every node.
+
+    Each node reads the keys it needs and returns only the keys it changed;
+    LangGraph merges those changes back in before the next node runs.
+
+    Attributes:
+        repo_url: GitHub URL of the repository being analyzed (input).
+        repo_path: Local folder holding a copy of the repo, or "" to let the
+            evidence node clone it (input).
+        config_version: Path to the scoring YAML file, for example
+            "config/scoring_v1.yaml" (input).
+        run_id: Unique id for this run; a random UUID if none is given.
+        repo_metrics: GitHub activity numbers (stars, forks, days since last
+            commit and so on), written by the evidence node.
+        dependency_metrics: Total and outdated dependency counts, written by
+            the evidence node.
+        security_metrics: Known vulnerability counts by severity (critical,
+            high, medium, low), written by the evidence node.
+        health_score: Overall 0 to 100 score, written by the scoring node.
+        risk_level: Risk label ("Low", "Medium", "High" or "Unknown"),
+            written by the scoring node.
+        breakdown: The component scores behind the health score, written by
+            the scoring node.
+        deprecated_findings: Places in the code that use deprecated APIs
+            (outdated functions or classes), found by the evidence node.
+        breaking_change_analysis: Breaking changes found in each dependency's
+            release notes, gathered by the evidence node.
+        migration_plan: Suggested upgrade steps, built and filtered by the
+            evidence node.
+        migration_analysis_completeness: Share (0.0 to 1.0) of the
+            migration-related checks that finished without error.
+        migration_analysis_failed_steps: Names of the migration-related
+            checks that failed.
+        agent_plan: The planner node's choice of strategy and any steps to skip.
+        agent_trace: A running log, one entry per node visit, of what each
+            node did.
+        critic_feedback: The critic node's explanation of any problem it found.
+        critic_passed: True when the critic node found the results consistent.
+        retry_count: How many times the recovery node has run.
+        provenance: One record per tool the evidence node ran: its source
+            name, a timestamp and its status.
+        data_completeness: Share (0.0 to 1.0) of the core evidence that was
+            collected, set by the scoring node.
+        confidence_score: How far to trust the result (0.0 to 1.0), set by
+            the scoring node after subtracting any recovery penalty.
+        confidence_penalty: Total amount the recovery node has taken off the
+            confidence score so far (0.2 per retry).
+        failed_steps: Names of data-collection steps that failed.
+        telemetry: Run statistics: model name, time spent in each node, total
+            time, LLM (large language model) tokens used and estimated cost.
+        final_report: The finished report, written by the report node. It may
+            be missing until then.
+    """
     # Input
     repo_url: str
     repo_path: str
@@ -54,7 +115,20 @@ def create_initial_state(
     config_version: str = "config/scoring_v1.yaml",
     run_id: str = "",
 ) -> VersionPilotState:
-    """Build a blank VersionPilotState with defaults for a new analysis run."""
+    """Build a blank VersionPilotState with empty defaults for a new analysis run.
+
+    Every signal starts empty or zero, the telemetry counters start at zero and
+    final_report starts as an empty dict. Called by graph.run_graph.
+
+    Args:
+        repo_url: GitHub URL of the repository to analyze.
+        repo_path: Optional local copy of the repo; "" means clone it later.
+        config_version: Path to the scoring YAML file.
+        run_id: Optional run id; a new random UUID is used when it is "".
+
+    Returns:
+        The starting state dictionary for the graph.
+    """
     return VersionPilotState(
         repo_url=repo_url,
         repo_path=repo_path,

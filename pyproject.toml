@@ -1,0 +1,63 @@
+[build-system]
+requires = ["setuptools>=77", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "versionpilot"
+version = "0.1.0"
+description = "AI-driven dependency health and migration assistant: finds which deprecated APIs your Python code calls and how to migrate before you upgrade."
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "Jayaprakash Guntumani" }]
+requires-python = ">=3.11"
+keywords = ["dependencies", "deprecation", "migration", "langgraph", "static-analysis"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Environment :: Console",
+    "Intended Audience :: Developers",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Software Development :: Quality Assurance",
+]
+dependencies = [
+    "packaging>=23.0",
+    "langgraph>=0.1.0",
+    "langchain-core>=0.1.0",
+    "openai>=1.99.0",
+    "langsmith>=0.10.16",
+    "python-dotenv>=1.0.0",
+]
+
+[project.optional-dependencies]
+# MCP server (versionpilot-mcp). Uses the 2.x SDK API (MCPServer).
+mcp = ["mcp>=2.0,<3"]
+dev = [
+    "pytest>=8.0.0",
+    # Needed by eval fixtures (eval/fixtures/migration_cases)
+    "markupsafe>=2.0",
+    "urllib3>=2.0",
+]
+
+[project.urls]
+Homepage = "https://github.com/Jayaprakash-030/VersionPilot"
+Repository = "https://github.com/Jayaprakash-030/VersionPilot"
+Issues = "https://github.com/Jayaprakash-030/VersionPilot/issues"
+
+[project.scripts]
+versionpilot = "app.main:main"
+versionpilot-mcp = "app.mcp_server.server:main"
+
+[tool.setuptools]
+# The repo's config/ folder ships inside the package as app/_config,
+# so the default scoring config works after a pip install.
+packages = ["app", "app.core", "app.agents", "app.analysis", "app.tools", "app.mcp_server", "app._config"]
+package-dir = { "app._config" = "config" }
+
+[tool.setuptools.package-data]
+"app._config" = ["scoring_v1.yaml"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

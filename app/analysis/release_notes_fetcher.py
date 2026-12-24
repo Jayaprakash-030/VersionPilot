@@ -1,3 +1,14 @@
+"""Download release notes for a dependency, from GitHub releases or, failing that, from PyPI.
+
+PyPI is the Python Package Index, where Python packages are published. For a
+package, this file asks PyPI for the latest version and the project's GitHub
+link, then gathers the GitHub release notes between the version in use and
+the latest one. The text is then read by changelog_analyzer.py. Used by the
+agent pipeline's evidence step (through the tool registry) and the MCP
+server. Main entry points: fetch_dependency_release_notes,
+fetch_release_notes_span, fetch_release_notes and resolve_pin_lower_bound.
+"""
+
 from __future__ import annotations
 
 import json
@@ -16,17 +27,26 @@ _NOTES_CHAR_LIMIT = 12_000
 
 
 class ReleaseNotesFetcherError(Exception):
-    """Raised when release notes or package metadata cannot be fetched."""
+    """Raised when release notes from GitHub or package details from PyPI cannot be downloaded."""
 
     pass
 
 
 def resolve_pin_lower_bound(version_spec: str | None) -> str | None:
-    """Return a concrete lower-bound version from an exact pin or range string.
+    """Work out the lowest version a version rule allows, to use as the "from" version.
 
-    Handles values produced by the dependency parser, which often strips the
-    first operator — e.g. ``urllib3>=1.26,<3`` is stored as ``1.26,<3``.
-    Bare clauses without an operator are treated as ``>=``.
+    A pin is an exact version ("2.31.0"); a range is a rule like ">=1.26,<3".
+    The dependency parser often drops the first operator, so
+    ``urllib3>=1.26,<3`` arrives here as ``1.26,<3``; a clause with no
+    operator is read as ``>=``. The answer is the smallest version named by a
+    ``>=``, ``>``, ``==``, ``~=`` or ``===`` clause.
+
+    Args:
+        version_spec: The version text from a dependency file, or None.
+
+    Returns:
+        A version string such as "1.26", or None when the text is empty,
+        cannot be read, or has no lower bound (for example only "<3").
     """
     if not version_spec or not str(version_spec).strip():
         return None
@@ -69,6 +89,7 @@ def resolve_pin_lower_bound(version_spec: str | None) -> str | None:
 
 
 def _github_headers() -> dict[str, str]:
+    """Build the headers for GitHub API requests, adding the GITHUB_TOKEN environment variable as a login when it is set."""
     headers = {
         "Accept": "application/vnd.github+json",
         "User-Agent": "ai-health-inspector/0.1",
@@ -80,12 +101,27 @@ def _github_headers() -> dict[str, str]:
 
 
 def fetch_release_notes(repo_url: str, timeout_seconds: int = 8) -> str | None:
-    """Fetch the latest GitHub release body for a repository URL."""
+    """Download the notes text of a GitHub repository's latest release.
+
+    Args:
+        repo_url: The GitHub repository link.
+        timeout_seconds: How long to wait for GitHub on each try.
+
+    Returns:
+        The release notes text, or None if the latest release has no text.
+
+    Raises:
+        ReleaseNotesFetcherError: If the request fails. Because run_with_retry
+            wraps every error in RetryError, this also happens when the repo
+            has no releases (GitHub answers 404); the "return None on 404"
+            branch below is never reached.
+    """
     ref = parse_repo_url(repo_url)
     release_url = f"https://api.github.com/repos/{ref.owner}/{ref.repo}/releases/latest"
     request = Request(release_url, headers=_github_headers())
 
     def _operation() -> dict:
+        """Make one request for the latest release and return the decoded JSON reply."""
         with urlopen(request, timeout=timeout_seconds) as response:
             return json.loads(response.read().decode("utf-8"))
 
@@ -107,6 +143,7 @@ def fetch_release_notes(repo_url: str, timeout_seconds: int = 8) -> str | None:
 
 
 def _parse_release_tag(tag: str) -> Version | None:
+    """Read a release tag like "v2.1.0" as a version (a leading "v" is dropped); return None if it is not a version."""
     cleaned = tag.strip().lstrip("vV")
     try:
         return Version(cleaned)
@@ -120,7 +157,27 @@ def fetch_release_notes_span(
     to_version: str,
     timeout_seconds: int = 8,
 ) -> str:
-    """Concatenate GitHub release bodies for from_version < tag <= to_version."""
+    """Join the notes of every GitHub release newer than from_version, up to and including to_version.
+
+    Only the 30 most recent releases are looked at. Each release's notes are
+    put under a "## <tag>" heading, and the joined text is cut to 12,000
+    characters.
+
+    Args:
+        repo_url: The GitHub repository link.
+        from_version: The version in use now (not included).
+        to_version: The target version (included).
+        timeout_seconds: How long to wait for GitHub on each try.
+
+    Returns:
+        The joined notes, or "" when no release in range has notes, the reply
+        is not a list, or either version cannot be read.
+
+    Raises:
+        ReleaseNotesFetcherError: If the request fails. As in
+            fetch_release_notes, a 404 also ends up here, because
+            run_with_retry wraps it; the "return '' on 404" branch is never reached.
+    """
     ref = parse_repo_url(repo_url)
     releases_url = (
         f"https://api.github.com/repos/{ref.owner}/{ref.repo}/releases?per_page=30"
@@ -128,6 +185,7 @@ def fetch_release_notes_span(
     request = Request(releases_url, headers=_github_headers())
 
     def _operation() -> list:
+        """Make one request for the release list and return the decoded JSON reply."""
         with urlopen(request, timeout=timeout_seconds) as response:
             return json.loads(response.read().decode("utf-8"))
 
@@ -166,10 +224,20 @@ def fetch_release_notes_span(
     return "\n\n".join(chunks)[:_NOTES_CHAR_LIMIT]
 
 
+# GitHub pages that are not repositories (e.g. a Sponsors link in project_urls).
+_NON_REPO_GITHUB_PATHS = frozenset({"sponsors", "orgs", "features", "marketplace", "apps"})
+
+
 def _extract_github_repo_url(
     project_urls: dict[str, str] | None, home_page: str | None
 ) -> str | None:
-    """Extract a GitHub repo URL from PyPI project URLs or homepage."""
+    """Find the project's GitHub repository link among the links PyPI lists for it.
+
+    Checks the project_urls values first, then the home page. Takes the
+    first github.com link with an owner and repo name, skipping GitHub pages
+    that are not repositories (such as Sponsors), and returns it as
+    "https://github.com/<owner>/<repo>". Returns None if there is none.
+    """
     candidates: list[str] = []
     if isinstance(project_urls, dict):
         candidates.extend(str(v) for v in project_urls.values() if isinstance(v, str))
@@ -184,12 +252,20 @@ def _extract_github_repo_url(
         if parsed.netloc != "github.com":
             continue
         parts = [p for p in parsed.path.strip("/").split("/") if p]
+        if parts and parts[0].lower() in _NON_REPO_GITHUB_PATHS:
+            continue
         if len(parts) >= 2:
             return f"https://github.com/{parts[0]}/{parts[1]}"
     return None
 
 
 def _pypi_fallback_notes(info: dict, latest_version: str | None, package_name: str) -> dict:
+    """Build a result from PyPI's own text when no GitHub release notes were found.
+
+    Uses the package description (cut to 4,000 characters) if there is one,
+    else the one-line summary, else returns status "no_notes_available" with
+    empty text. The caller then fills in from_version and version_spec.
+    """
     description = info.get("description")
     if isinstance(description, str) and description.strip():
         return {
@@ -230,10 +306,35 @@ def fetch_dependency_release_notes(
     version: str | None = None,
     timeout_seconds: int = 8,
 ) -> dict:
-    """Fetch release notes for a PyPI package from GitHub or PyPI metadata.
+    """Get the release notes that matter for upgrading one package from its current version to the latest.
 
-    When ``version`` (pin) is set and behind latest, concatenates GitHub release
-    notes for tags in (pin, latest]. Falls back to latest-only notes otherwise.
+    Steps, stopping at the first that gives text:
+    1. Ask PyPI for the latest version and the project's GitHub link.
+    2. If the version in use is already the latest or newer, return
+       status "up_to_date" with no notes.
+    3. If it is behind, join the GitHub release notes between the two
+       versions (source "github_release_span").
+    4. Otherwise use the latest GitHub release's notes (source
+       "github_latest_release_fallback", or "unpinned_latest_fallback" when
+       no version was given).
+    5. Otherwise use PyPI's description or summary (_pypi_fallback_notes).
+    GitHub failures in steps 3 and 4 are swallowed and the next step is tried.
+
+    Args:
+        package_name: The PyPI package name.
+        version: The version text from the dependency file, or None if
+            unpinned; the "from" version is worked out with resolve_pin_lower_bound.
+        timeout_seconds: How long to wait on each request try.
+
+    Returns:
+        A dict with package, status, source, from_version, to_version,
+        latest_version, notes_text and version_spec, plus upstream_repo_url
+        when a GitHub link was found.
+
+    Raises:
+        ReleaseNotesFetcherError: If the PyPI request fails. Because
+            run_with_retry wraps every error, this includes an unknown
+            package (404); the "not_found" result below is never reached.
     """
     # Always use project JSON so latest_version is the true latest on PyPI.
     pypi_url = f"https://pypi.org/pypi/{package_name}/json"
@@ -246,6 +347,7 @@ def fetch_dependency_release_notes(
     )
 
     def _operation() -> dict:
+        """Make one request to PyPI for the package's details and return the decoded JSON reply."""
         with urlopen(request, timeout=timeout_seconds) as response:
             return json.loads(response.read().decode("utf-8"))
 

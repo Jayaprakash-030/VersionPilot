@@ -1,3 +1,14 @@
+"""The V1 health pipeline: one straight run of every check against a GitHub repository.
+
+run_pipeline collects GitHub activity numbers, reads the repo's dependency
+files, counts outdated dependencies and known vulnerabilities, turns each into
+a 0 to 100 score, and combines them into a HealthReport. A step that fails is
+recorded instead of stopping the run. The CLI (app/main.py) and the evidence
+agent node (through tools/tool_registry.run_v1_pipeline) call run_pipeline;
+the scoring helpers here are also reused by the scoring agent node and the
+local-folder scan.
+"""
+
 from __future__ import annotations
 
 import hashlib
@@ -15,14 +26,24 @@ from .vulnerability_scanner import VulnerabilityScannerError, fetch_security_met
 
 
 def build_run_id(repo_url: str, config_version: str) -> str:
-    """Build a short deterministic run id from repo URL and config version."""
+    """Make a 16-character run id from the repo URL and config version.
+
+    Deterministic: the same repo and config always give the same id, because
+    it is the start of a SHA-256 hash (a fixed-length fingerprint of the text).
+    """
     payload = f"{repo_url}|{config_version}".encode("utf-8")
     return hashlib.sha256(payload).hexdigest()[:16]
 
 
 def compute_activity_score(repo_metrics: RepoMetrics) -> float:
     # Simple deterministic baseline: stale commits/releases and open issues reduce activity score.
-    """Score repository activity from recency, releases, and issue resolution."""
+    """Score how active and maintained a repo looks, from 0 to 100.
+
+    Starts at 100 and subtracts: 1 point per day since the last push (up to
+    100), 0.2 points per day since the last release (up to 24), and 2 points
+    per open issue (up to 40). Adds up to 15 points for the share of issues
+    that are closed. The result is rounded and kept between 0 and 100.
+    """
     recency_penalty = float(min(repo_metrics.last_commit_days, 100))
     release_penalty = 0.0
     if repo_metrics.last_release_days is not None:
@@ -45,7 +66,11 @@ def compute_activity_score(repo_metrics: RepoMetrics) -> float:
 
 
 def compute_dependency_score(dependency_metrics: DependencyMetrics) -> float:
-    """Score dependency health from the outdated-to-total dependency ratio."""
+    """Score how up to date the dependencies are, from 0 to 100.
+
+    The score is 100 minus the percentage of dependencies that are outdated.
+    A project with no dependencies scores 100.
+    """
     if dependency_metrics.total_dependencies <= 0:
         return 100.0
 
@@ -58,7 +83,11 @@ def compute_dependency_score(dependency_metrics: DependencyMetrics) -> float:
 
 def compute_security_score(security_metrics: SecurityMetrics) -> float:
     # Weighted penalty by severity; clamp to [0, 100].
-    """Score security posture from severity-weighted vulnerability counts."""
+    """Score how free the dependencies are of known vulnerabilities, from 0 to 100.
+
+    Starts at 100 and subtracts 40 per critical, 20 per high, 8 per medium and
+    2 per low count, never going below 0.
+    """
     penalty = (
         security_metrics.critical * 40
         + security_metrics.high * 20
@@ -81,7 +110,13 @@ _CRITICAL_STEPS = frozenset(
 
 
 def determine_risk_level(health_score: float, failed_steps: list[str]) -> str:
-    """Return risk level, or 'Unknown' when critical evidence collection failed."""
+    """Pick the risk label, or "Unknown" when a key data-collection step failed.
+
+    If any step in _CRITICAL_STEPS (GitHub data, dependency parsing,
+    freshness, vulnerability scan, or the whole V1 pipeline) is in
+    ``failed_steps``, the score is not trusted and "Unknown" is returned.
+    Otherwise it uses risk_scoring.risk_level_from_score.
+    """
     if _CRITICAL_STEPS & set(failed_steps):
         return "Unknown"
     return risk_level_from_score(health_score)
@@ -91,7 +126,24 @@ def compute_data_quality(
     failed_steps: list[str],
     step_weights: dict[str, float] | None = None,
 ) -> tuple[float, float]:
-    """Compute data completeness and confidence from failed pipeline steps."""
+    """Work out how complete the collected evidence is and how far to trust the result.
+
+    Each step has a weight (by default GitHub data 0.35, dependency parsing
+    0.30, freshness 0.15, vulnerability scan 0.20). Completeness is 1.0 minus
+    the weights of the steps that failed. Confidence is always 0.1 lower than
+    completeness, so it is at most 0.9 even when nothing failed. If the whole
+    V1 pipeline failed ("v1_pipeline"), both are 0.
+
+    Args:
+        failed_steps: Names of the steps that failed. Unknown names count as 0.
+        step_weights: Optional custom weights; they must add up to 1.0.
+
+    Returns:
+        A pair (data_completeness, confidence_score), each from 0.0 to 1.0.
+
+    Raises:
+        ValueError: If the weights do not add up to 1.0.
+    """
     if "v1_pipeline" in failed_steps:
         return 0.0, 0.0
 
@@ -120,7 +172,29 @@ def compute_data_quality(
 def run_pipeline(
     repo_url: str, config_path: str = "config/scoring_v1.yaml"
 ) -> HealthReport:
-    """Run the V1 health pipeline and return a HealthReport for the repo."""
+    """Run every health check on a GitHub repository and return a HealthReport.
+
+    Steps, in order: load the scoring config; fetch GitHub activity numbers;
+    find and parse the repo's dependency files; count outdated dependencies
+    on PyPI; look up vulnerabilities on OSV; compute the three component
+    scores and the weighted health score; work out completeness, confidence
+    and the risk label. When a step fails, its name and error go into
+    ``failed_steps`` and ``failed_reasons``, it uses empty or zero values, and
+    the run carries on.
+
+    Args:
+        repo_url: A GitHub URL like https://github.com/owner/repo.
+        config_path: Path to the scoring YAML config.
+
+    Returns:
+        The finished HealthReport.
+
+    Raises:
+        ValueError or FileNotFoundError: If the scoring config cannot be loaded.
+        GitHubClientError: If the URL is not a valid GitHub URL. The GitHub
+            step records this as a failure, but the dependency step then hits
+            the same error and does not catch it, so it escapes the run.
+    """
     config = load_scoring_config(config_path)
     failed_steps = []
     failed_reasons: dict[str, str] = {}
