@@ -2,7 +2,7 @@
 
 Used by the V1 health pipeline (pipeline.run_pipeline) to build the activity
 score: stars, forks, days since the last push and last release, and issue
-counts. Requests here are unauthenticated (no GITHUB_TOKEN), so they share
+counts. GITHUB_TOKEN is sent when it is set; without it the requests share
 GitHub's low anonymous rate limit. Main entry points: fetch_repo_metrics and
 parse_repo_url (also used by dependency_parser).
 """
@@ -14,10 +14,10 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlparse
-from urllib.request import Request, urlopen
+from urllib.request import Request
 
 from .models import RepoMetrics
-from .http import USER_AGENT
+from .http import github_headers, open_github
 from .retry import RetryError, run_with_retry
 
 
@@ -98,15 +98,12 @@ def _fetch_last_release_days(ref: RepoRef, timeout_seconds: int) -> int | None:
     release_url = f"https://api.github.com/repos/{ref.owner}/{ref.repo}/releases/latest"
     release_request = Request(
         release_url,
-        headers={
-            "Accept": "application/vnd.github+json",
-            "User-Agent": USER_AGENT,
-        },
+        headers=github_headers(),
     )
 
     def _operation() -> dict:
         """Send the latest-release request once and return the decoded JSON reply."""
-        with urlopen(release_request, timeout=timeout_seconds) as response:
+        with open_github(release_request, timeout=timeout_seconds) as response:
             return json.loads(response.read().decode("utf-8"))
 
     try:
@@ -128,15 +125,12 @@ def _fetch_closed_issues_count(ref: RepoRef, timeout_seconds: int) -> int | None
     )
     search_request = Request(
         search_url,
-        headers={
-            "Accept": "application/vnd.github+json",
-            "User-Agent": USER_AGENT,
-        },
+        headers=github_headers(),
     )
 
     def _operation() -> dict:
         """Send the issue-search request once and return the decoded JSON reply."""
-        with urlopen(search_request, timeout=timeout_seconds) as response:
+        with open_github(search_request, timeout=timeout_seconds) as response:
             return json.loads(response.read().decode("utf-8"))
 
     try:
@@ -173,15 +167,12 @@ def fetch_repo_metrics(repo_url: str, timeout_seconds: int = 8) -> RepoMetrics:
 
     request = Request(
         api_url,
-        headers={
-            "Accept": "application/vnd.github+json",
-            "User-Agent": USER_AGENT,
-        },
+        headers=github_headers(),
     )
 
     def _operation() -> dict:
         """Send the repo-details request once and return the decoded JSON reply."""
-        with urlopen(request, timeout=timeout_seconds) as response:
+        with open_github(request, timeout=timeout_seconds) as response:
             return json.loads(response.read().decode("utf-8"))
 
     try:
