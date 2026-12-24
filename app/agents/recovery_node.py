@@ -29,7 +29,8 @@ def recovery_node(state: VersionPilotState) -> dict:
 
     Returns:
         A dict with the updated retry_count and confidence_penalty, empty
-        failed_steps, failed_reasons, migration_analysis_failed_steps and
+        failed_steps, failed_reasons, transient_failed_steps,
+        migration_analysis_failed_steps and
         provenance, and
         agent_trace (with one "recovery" entry added that records the
         critic's feedback and the failed steps being retried).
@@ -53,6 +54,7 @@ def recovery_node(state: VersionPilotState) -> dict:
         "confidence_penalty": confidence_penalty,
         "failed_steps": [],
         "failed_reasons": {},
+        "transient_failed_steps": [],
         "migration_analysis_failed_steps": [],
         "provenance": [],
         "agent_trace": trace,

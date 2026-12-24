@@ -28,16 +28,21 @@ MAX_RETRIES = 2
 
 
 def should_retry_or_report(state: VersionPilotState) -> str:
-    """Choose the step after the critic: "report" if it passed, the retries are used up or a retry cannot help, else "recovery".
+    """Choose the step after the critic: "report" unless a retry could change the answer, else "recovery".
 
-    This is the graph's only branch point. Because the limit is
-    retry_count >= MAX_RETRIES, the recovery loop can run at most twice
-    before the report is written anyway (marked unverified if the critic
-    never passed). When the evidence node set permanent_failure (a bad
-    GitHub URL, or a repository GitHub does not know), collecting the data
-    again would give the same answer, so the report is written straight away.
+    This is the graph's only branch point. A retry collects all the data
+    again, so it only helps when a lookup failed on a passing network
+    problem (a timeout, a dropped connection, a rate limit or a server
+    error), which the evidence node lists in transient_failed_steps. When
+    the critic disagrees with data that was collected fine, or a step
+    failed for good (a bad GitHub URL, a repository GitHub does not know, a
+    403, no dependency file), the same data would come back, so the report
+    is written straight away (marked unverified if the critic never
+    passed). Because the limit is retry_count >= MAX_RETRIES, the recovery
+    loop can run at most twice.
 
-    Reads state keys: critic_passed, retry_count, permanent_failure.
+    Reads state keys: critic_passed, retry_count, permanent_failure,
+    transient_failed_steps.
 
     Returns:
         The name of the next node, "report" or "recovery".
@@ -45,6 +50,8 @@ def should_retry_or_report(state: VersionPilotState) -> str:
     if state.get("critic_passed"):
         return "report"
     if state.get("permanent_failure"):
+        return "report"
+    if not state.get("transient_failed_steps"):
         return "report"
     if state.get("retry_count", 0) >= MAX_RETRIES:
         return "report"
