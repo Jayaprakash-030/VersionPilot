@@ -13,6 +13,11 @@ load_dotenv()
 from .core.pipeline import build_run_id, run_pipeline
 from .core.risk_scoring import load_scoring_config
 from .agents.graph import run_graph
+from .core.dependency_parser import DependencyParserError
+from .local_scan import analyze_local_project, is_remote_target
+
+
+DEFAULT_CONFIG_ARG = "config/scoring_v1.yaml"
 
 
 def parse_args() -> argparse.Namespace:
@@ -20,7 +25,13 @@ def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description="Deterministic AI Health Inspector (Step 1 scaffold)"
     )
-    parser.add_argument("repo_url", help="GitHub repository URL")
+    parser.add_argument(
+        "repo_url",
+        nargs="?",
+        default=".",
+        metavar="TARGET",
+        help="GitHub repository URL, or a local project folder (default: current folder)",
+    )
     parser.add_argument(
         "--mode",
         choices=["basic", "agent"],
@@ -29,7 +40,7 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument(
         "--config",
-        default="config/scoring_v1.yaml",
+        default=DEFAULT_CONFIG_ARG,
         help="Path to scoring config file",
     )
     parser.add_argument(
@@ -74,13 +85,65 @@ def resolve_output_path(run_id: str, output_arg: str, mode: str = "basic") -> Pa
 
     artifacts_dir = Path("artifacts")
     artifacts_dir.mkdir(parents=True, exist_ok=True)
-    suffix = "-agent" if mode == "agent" else ""
+    suffix = {"agent": "-agent", "local": "-local"}.get(mode, "")
     return artifacts_dir / f"{run_id}{suffix}.json"
+
+
+def run_local(args: argparse.Namespace) -> int:
+    """Analyze a local project folder (basic mode only) and write the report."""
+    if args.mode == "agent":
+        print(
+            "[VersionPilot] agent mode needs a GitHub URL for now. Run without "
+            "--mode agent to check a local folder, or pass the GitHub URL with "
+            "--repo-path pointing at the local checkout.",
+            file=sys.stderr,
+        )
+        return 2
+
+    # The default config path is relative to the VersionPilot checkout; when the
+    # command runs inside another project, use the bundled config instead.
+    config_path: str | None = args.config
+    if args.config == DEFAULT_CONFIG_ARG and not Path(args.config).exists():
+        config_path = None
+    try:
+        payload = analyze_local_project(args.repo_url, config_path=config_path)
+    except DependencyParserError as exc:
+        print(f"[VersionPilot] {exc}", file=sys.stderr)
+        return 1
+    except FileNotFoundError as exc:
+        print(f"[VersionPilot] scoring config not found: {exc.filename}", file=sys.stderr)
+        return 1
+
+    output_path = resolve_output_path(payload["run_id"], args.output, mode="local")
+    output_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+
+    if args.json:
+        print(json.dumps(payload, indent=2))
+    else:
+        outdated = [d for d in payload["dependencies"] if d["outdated"]]
+        print(f"Project: {payload['project_path']}")
+        print(f"Dependency files: {', '.join(payload['dependency_files'])}")
+        print(
+            f"Dependencies: {payload['dependency_metrics']['total_dependencies']} "
+            f"({len(outdated)} outdated)"
+        )
+        for dep in outdated:
+            print(f"  {dep['name']} {dep['version']} -> {dep['latest_version']}")
+        print(f"Health Score: {payload['health_score']}")
+        print(f"Risk Level: {payload['risk_level']}")
+        print(f"Saved report: {output_path}")
+    return 0
 
 
 def main() -> None:
     """CLI entry point: run basic or agent analysis and write the report."""
     args = parse_args()
+    if not is_remote_target(args.repo_url):
+        exit_code = run_local(args)
+        if exit_code:
+            sys.exit(exit_code)
+        return
+
     config = load_scoring_config(args.config)
     run_id = build_run_id(repo_url=args.repo_url, config_version=config.version)
     output_path = resolve_output_path(run_id, args.output, mode=args.mode)
