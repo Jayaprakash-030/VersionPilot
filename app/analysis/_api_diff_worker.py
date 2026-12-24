@@ -380,6 +380,7 @@ def _removed_aliases(old_root: Any, new_root: Any) -> list[tuple[str, str]]:
         (alias path, where the object is now or "") pairs.
     """
     top = old_root.path.split(".")[0]
+    defined = _defined_names(new_root)
     found: list[tuple[str, str]] = []
     for member, is_alias in _walk(old_root):
         if not is_alias:
@@ -401,6 +402,8 @@ def _removed_aliases(old_root: Any, new_root: Any) -> list[tuple[str, str]]:
                 continue
         except Exception:  # noqa: BLE001
             continue
+        if _resolves(new_root, path) or _served_by_getattr(new_root, path, defined):
+            continue
         now = target if _lookup(new_root, target) is not None else ""
         found.append((path, now))
     return found
@@ -418,15 +421,39 @@ def _defined_names(root: Any) -> set[str]:
     return names
 
 
+_DEPRECATED_PARTS = frozenset({"deprecated", "_deprecated", "deprecation", "deprecations", "_compat_deprecated"})
+
+
+def _points_into_deprecated(root: Any, path: str) -> bool:
+    """True when ``path`` is an alias into a module the package marks as deprecated (pydantic 2's ``pydantic.deprecated``)."""
+    obj = _lookup(root, path)
+    try:
+        target = obj.target_path if obj is not None and obj.is_alias else ""
+    except Exception:  # noqa: BLE001
+        return False
+    return any(part in _DEPRECATED_PARTS for part in target.split("."))
+
+
 def _resolves(root: Any, path: str) -> bool:
     """True when ``path`` can still be imported or reached in the tree.
 
     An alias counts: numpy 2 still has numpy.sum, as a name numpy/__init__
     imports from numpy._core. What the alias points at is not checked,
     because static reading does not expand ``from x import *``, so the
-    target often looks missing when it is not.
+    target often looks missing when it is not. A name the parent module
+    lists in ``__all__`` counts too (pydantic 2 lists EmailStr there and
+    gets it through ``from .networks import *``, which griffe can miss
+    when the name is defined under ``if TYPE_CHECKING``).
     """
-    return _lookup(root, path) is not None
+    if _lookup(root, path) is not None:
+        return True
+    parent_path, _, name = path.rpartition(".")
+    parent = _lookup(root, parent_path) if parent_path else None
+    try:
+        exports = parent.exports if parent is not None and parent.is_module else None
+    except Exception:  # noqa: BLE001
+        return False
+    return bool(exports) and name in {str(e) for e in exports}
 
 
 def _served_by_getattr(root: Any, path: str, defined: set[str]) -> bool:
@@ -534,12 +561,15 @@ def _compare_module(old_root: Any, new_root: Any) -> list[dict[str, Any]]:
                 # Public names that still work in the new version are not
                 # breaks: numpy.sum still resolves after numpy moved
                 # numpy.core.fromnumeric to numpy._core. Names still handed
-                # out by a module-level __getattr__ shim are kept apart as
-                # deprecations ("shim_paths").
+                # out by a module-level __getattr__ shim, or re-exported from
+                # a "deprecated" module, are kept apart as deprecations
+                # ("shim_paths").
                 still, shim, gone = [], [], []
                 for public in change["public_paths"]:
                     if _resolves(new_root, public):
-                        still.append(public)
+                        # pydantic 2 still exports validator, but from
+                        # pydantic.deprecated: importable, yet deprecated.
+                        (shim if _points_into_deprecated(new_root, public) else still).append(public)
                     elif _served_by_getattr(new_root, public, defined):
                         shim.append(public)
                     else:
@@ -552,8 +582,8 @@ def _compare_module(old_root: Any, new_root: Any) -> list[dict[str, Any]]:
                         kind="OBJECT_MOVED",
                         severity="low",
                         description=(
-                            f"{path} moved inside the package; its old import path still works through a "
-                            f"compatibility module that may warn"
+                            f"{path} moved inside the package; its old import path still works, but only "
+                            f"through a compatibility or deprecated module, so it may warn"
                         ),
                     )
                 if shim:

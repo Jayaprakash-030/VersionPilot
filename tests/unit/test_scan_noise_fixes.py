@@ -149,7 +149,12 @@ griffe = pytest.importorskip("griffe")
 from tests.unit.test_api_diff import FakePyPI, make_wheel  # noqa: E402
 
 OLD = {
-    "fakepkg/__init__.py": "from fakepkg.core.numeric import total, gone_fn\nfrom fakepkg.things import Thing, Base\n",
+    "fakepkg/__init__.py": (
+        "from fakepkg.core.numeric import total, gone_fn\nfrom fakepkg.things import Thing, Base\n"
+        "from fakepkg.tools import old_tool\nfrom fakepkg.mail import Email\n"
+    ),
+    "fakepkg/tools.py": "def old_tool(x):\n    pass\n\ndef keep(x):\n    pass\n",
+    "fakepkg/mail.py": "class Email:\n    pass\n",
     "fakepkg/core/__init__.py": "",
     "fakepkg/core/numeric.py": "def total(x):\n    pass\n\ndef gone_fn(x):\n    pass\n",
     "fakepkg/things.py": (
@@ -162,7 +167,20 @@ OLD = {
 }
 
 NEW = {
-    "fakepkg/__init__.py": "from fakepkg._core.numeric import total\nfrom fakepkg.things import Thing\n",
+    "fakepkg/__init__.py": (
+        "from fakepkg._core.numeric import total\nfrom fakepkg.things import Thing\n"
+        "from fakepkg.deprecated.tools import old_tool\nfrom fakepkg.mail import *\n"
+        "__all__ = ['total', 'Thing', 'old_tool', 'Email']\n"
+    ),
+    # Like pydantic 2: deprecated helpers re-exported from a "deprecated" package.
+    "fakepkg/deprecated/__init__.py": "",
+    "fakepkg/deprecated/tools.py": "def old_tool(x):\n    pass\n",
+    "fakepkg/tools.py": "def keep(x):\n    pass\n",
+    # Like pydantic 2's EmailStr: defined under TYPE_CHECKING, exported by a wildcard.
+    "fakepkg/mail.py": (
+        "from typing import TYPE_CHECKING\n__all__ = ['Email']\n"
+        "if TYPE_CHECKING:\n    Email = str\nelse:\n    class Email:\n        pass\n"
+    ),
     "fakepkg/_core/__init__.py": "",
     "fakepkg/_core/numeric.py": "def total(x):\n    pass\n",
     # Like numpy 2's numpy/core: the old module only forwards names.
@@ -195,6 +213,16 @@ def test_moved_name_that_still_resolves_is_not_removed(compared):
     assert "fakepkg.total" not in symbols
     assert symbols["fakepkg.gone_fn"]["kind"] == "object_removed"
     assert symbols["fakepkg.gone_fn"]["severity"] == "high"
+
+
+def test_name_reexported_from_a_deprecated_module_is_a_low_deprecation(compared):
+    rule = compared["rules"]["fakepkg"]["deprecated_symbols"]["fakepkg.old_tool"]
+    assert rule["kind"] == "moved_still_importable"
+    assert rule["severity"] == "low"
+
+
+def test_name_listed_in_all_is_not_removed(compared):
+    assert "fakepkg.Email" not in compared["rules"]["fakepkg"]["deprecated_symbols"]
 
 
 def test_name_served_by_module_getattr_is_a_low_deprecation(compared):

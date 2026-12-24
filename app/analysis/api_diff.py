@@ -461,8 +461,9 @@ def changes_to_rules(package: str, changes: list[dict[str, Any]], from_version: 
                     "replacement": str(change.get("replacement") or ""),
                     "severity": "low",
                     "note": (
-                        f"{change.get('symbol')} moved; {path} still works through a compatibility module that "
-                        f"may warn (found by comparing the code of {from_version} and {to_version})"
+                        f"{change.get('symbol')} moved; {path} still works, but only through a compatibility or "
+                        f"deprecated module, so it may warn and be removed later (found by comparing the code of "
+                        f"{from_version} and {to_version})"
                     ),
                     "source": SOURCE,
                     "kind": "moved_still_importable",
