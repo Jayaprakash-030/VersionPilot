@@ -24,6 +24,7 @@ from packaging.specifiers import InvalidSpecifier, SpecifierSet
 from packaging.version import InvalidVersion, Version
 
 from .github_client import parse_repo_url
+from .http import USER_AGENT
 from .models import DependencySpec
 from .retry import RetryError, run_with_retry
 
@@ -52,7 +53,7 @@ def _github_headers() -> dict[str, str]:
     """
     headers = {
         "Accept": "application/vnd.github+json",
-        "User-Agent": "ai-health-inspector/0.1",
+        "User-Agent": USER_AGENT,
     }
     token = os.environ.get("GITHUB_TOKEN")
     if token:

@@ -37,9 +37,8 @@ from packaging.specifiers import InvalidSpecifier, SpecifierSet
 from packaging.version import InvalidVersion, Version
 
 from app.core.github_client import parse_repo_url
+from app.core.http import USER_AGENT
 from app.core.retry import RetryError, run_with_retry
-
-_USER_AGENT = "ai-health-inspector/0.1"
 
 # Work limits, so one huge project cannot make a scan crawl or flood the report.
 _RELEASES_PER_PAGE = 100
@@ -163,7 +162,7 @@ def _github_headers() -> dict[str, str]:
     """Build the headers for GitHub API requests, adding the GITHUB_TOKEN environment variable as a login when it is set."""
     headers = {
         "Accept": "application/vnd.github+json",
-        "User-Agent": _USER_AGENT,
+        "User-Agent": USER_AGENT,
     }
     token = os.environ.get("GITHUB_TOKEN")
     if token:
@@ -184,7 +183,7 @@ def _http_get(url: str, *, timeout_seconds: int, accept: str = "application/json
     if urlparse(url).netloc == "api.github.com":
         headers = _github_headers()
     else:
-        headers = {"Accept": accept, "User-Agent": _USER_AGENT}
+        headers = {"Accept": accept, "User-Agent": USER_AGENT}
     request = Request(url, headers=headers)
 
     def _operation() -> bytes:
