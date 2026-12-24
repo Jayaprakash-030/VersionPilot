@@ -2,8 +2,9 @@
 
 In LangGraph (a library for wiring the steps of an AI workflow into a graph), a
 node is one step and the state is the shared dictionary every node reads and
-updates. This node runs first, before the scoring node. It reads repo_url and
-repo_path; collects GitHub, dependency and vulnerability numbers, release notes, breaking changes, deprecated-API use in
+updates. This node runs first, and again after each recovery pass, before the
+scoring node. It reads repo_url and repo_path; collects GitHub, dependency and
+vulnerability numbers, release notes, breaking changes, deprecated-API use in
 the code and a migration plan; and writes them to the state with a provenance
 record (where each piece came from and whether it worked). Main entry point:
 evidence_node.

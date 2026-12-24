@@ -125,3 +125,34 @@ class TestHappyPathNoRecovery:
         nodes = [e["node"] for e in result["agent_trace"]]
         assert "recovery" not in nodes
         assert result["retry_count"] == 0
+
+
+class TestRecoveryRefetchesEvidence:
+    def test_evidence_runs_again_after_each_recovery(self):
+        with patch("app.agents.graph.critic_node", _make_critic(fail_times=99)):
+            graph = build_graph()
+            result = graph.invoke(_initial_state())
+        nodes = [e["node"] for e in result["agent_trace"]]
+        assert nodes.count("evidence") == 3
+        # each recovery is followed straight away by a fresh evidence pass
+        for index, node in enumerate(nodes):
+            if node == "recovery":
+                assert nodes[index + 1] == "evidence"
+
+    def test_retry_refetches_data_and_drops_old_failures(self):
+        registry = _mock_registry()
+        failed_pipeline = {**_PIPELINE_RESULT, "failed_steps": ["vulnerability_scanner"]}
+        registry.run_v1_pipeline.side_effect = [failed_pipeline, _PIPELINE_RESULT]
+        with (
+            patch("app.agents.evidence_node.ToolRegistry", return_value=registry),
+            patch("app.agents.graph.critic_node", _make_critic(fail_times=1)),
+        ):
+            graph = build_graph()
+            result = graph.invoke(_initial_state())
+
+        assert registry.run_v1_pipeline.call_count == 2
+        assert result["failed_steps"] == []
+        recovery = next(e for e in result["agent_trace"] if e["node"] == "recovery")
+        assert recovery["previous_failed_steps"] == ["vulnerability_scanner"]
+        v1_entries = [p for p in result["provenance"] if p["source"] == "v1_pipeline"]
+        assert len(v1_entries) == 1
