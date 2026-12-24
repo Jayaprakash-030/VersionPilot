@@ -91,13 +91,12 @@ def _fetch_latest_pypi_version(package_name: str, timeout_seconds: int = 8) -> s
         timeout_seconds: How long to wait on each request try.
 
     Returns:
-        The latest version string, or None if PyPI's reply has no version.
+        The latest version string, or None if PyPI does not know the package
+        (HTTP 404) or its reply has no version.
 
     Raises:
-        DependencyFreshnessError: If the lookup fails. Because run_with_retry
-            wraps every HTTP error in RetryError, this includes an unknown
-            package (HTTP 404); the "return None on 404" branch below is not
-            reached in normal use.
+        DependencyFreshnessError: If the lookup fails for any other reason,
+            such as a network error or a busy server after all retries.
     """
     request = Request(
         f"https://pypi.org/pypi/{package_name}/json",
@@ -182,9 +181,8 @@ def check_dependency_freshness(
 
     Each row is ``{"name", "current_version", "latest_version", "gap_level",
     "outdated", "status"}``. ``status`` is ``"ok"``, ``"unpinned"`` (no version
-    to compare), ``"not_found"`` (PyPI reply had no version) or
-    ``"lookup_failed"`` (the request failed; in practice this also covers
-    packages PyPI does not know, see _fetch_latest_pypi_version).
+    to compare), ``"not_found"`` (PyPI does not know the package, or its
+    reply had no version) or ``"lookup_failed"`` (the request failed).
 
     Args:
         dependencies: The dependencies to check.

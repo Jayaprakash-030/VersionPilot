@@ -1,6 +1,12 @@
 import unittest
 
 from app.core.dependency_freshness import _is_outdated, _version_gap_level
+from email.message import Message
+from unittest.mock import patch
+from urllib.error import HTTPError
+
+from app.core.dependency_freshness import check_dependency_freshness
+from app.core.models import DependencySpec
 
 
 class TestDependencyFreshness(unittest.TestCase):
@@ -24,6 +30,29 @@ class TestDependencyFreshness(unittest.TestCase):
     def test_version_gap_handles_prerelease_strings(self) -> None:
         # PEP 440: rc is lower than final.
         self.assertEqual(_version_gap_level("1.0rc1", "1.0"), "none")
+
+
+class TestFreshnessNotFound(unittest.TestCase):
+    def test_unknown_package_is_reported_as_not_found(self) -> None:
+        error = HTTPError("https://pypi.org/pypi/nope/json", 404, "Not Found", Message(), None)
+        with patch("app.core.dependency_freshness.urlopen", side_effect=error) as mock_open:
+            rows = check_dependency_freshness([DependencySpec(name="nope", version="1.0.0")])
+        self.assertEqual(rows[0]["status"], "not_found")
+        self.assertEqual(mock_open.call_count, 1)
+
+    def test_server_error_is_reported_as_lookup_failed(self) -> None:
+        error = HTTPError("https://pypi.org/pypi/x/json", 503, "Busy", Message(), None)
+        with patch("app.core.dependency_freshness.urlopen", side_effect=error), \
+             patch("app.core.retry.time.sleep"):
+            rows = check_dependency_freshness([DependencySpec(name="x", version="1.0.0")])
+        self.assertEqual(rows[0]["status"], "lookup_failed")
+
+    def test_requests_name_versionpilot_as_user_agent(self) -> None:
+        error = HTTPError("https://pypi.org/pypi/nope/json", 404, "Not Found", Message(), None)
+        with patch("app.core.dependency_freshness.urlopen", side_effect=error) as mock_open:
+            check_dependency_freshness([DependencySpec(name="nope", version="1.0.0")])
+        request = mock_open.call_args[0][0]
+        self.assertTrue(request.get_header("User-agent").startswith("VersionPilot/"))
 
 
 if __name__ == "__main__":

@@ -26,6 +26,15 @@ class GitHubClientError(Exception):
     pass
 
 
+class GitHubRepoNotFoundError(GitHubClientError):
+    """Raised when GitHub answers 404 for the repository: it does not exist or is private.
+
+    It is a GitHubClientError, so code that catches that still works; code
+    that wants to show "not found" separately can catch this one first.
+    """
+    pass
+
+
 @dataclass(frozen=True)
 class RepoRef:
     """The owner and repository name taken from a GitHub URL.
@@ -71,10 +80,8 @@ def _days_since(iso_timestamp: str) -> int:
 def _fetch_last_release_days(ref: RepoRef, timeout_seconds: int) -> int | None:
     """Return days since the repo's latest GitHub release, or None if there is none.
 
-    Any failure (no releases, network error, rate limit) also gives None, so a
-    missing release never stops the run. Both branches of the HTTPError
-    handler return None, and in normal use run_with_retry turns HTTP errors
-    into RetryError anyway.
+    Any failure (no releases, which GitHub reports as 404, a network error or
+    a rate limit) also gives None, so a missing release never stops the run.
     """
     release_url = f"https://api.github.com/repos/{ref.owner}/{ref.repo}/releases/latest"
     release_request = Request(
@@ -92,11 +99,7 @@ def _fetch_last_release_days(ref: RepoRef, timeout_seconds: int) -> int | None:
 
     try:
         payload = run_with_retry(_operation)
-    except HTTPError as exc:
-        if exc.code == 404:
-            return None
-        return None
-    except (RetryError, URLError, TimeoutError):
+    except (HTTPError, RetryError, URLError, TimeoutError):
         return None
 
     published_at = payload.get("published_at")
@@ -149,6 +152,7 @@ def fetch_repo_metrics(repo_url: str, timeout_seconds: int = 8) -> RepoMetrics:
         A filled-in RepoMetrics record.
 
     Raises:
+        GitHubRepoNotFoundError: If GitHub answers 404 for the repository.
         GitHubClientError: If the URL is invalid, the main repo request fails,
             or GitHub's reply has no last-push time.
     """
@@ -170,9 +174,13 @@ def fetch_repo_metrics(repo_url: str, timeout_seconds: int = 8) -> RepoMetrics:
 
     try:
         payload = run_with_retry(_operation)
-    except RetryError as exc:
+    except HTTPError as exc:
+        if exc.code == 404:
+            raise GitHubRepoNotFoundError(
+                f"Repository not found on GitHub: {ref.owner}/{ref.repo}"
+            ) from exc
         raise GitHubClientError(f"Failed to fetch repo metadata: {exc}") from exc
-    except (HTTPError, URLError, TimeoutError) as exc:
+    except (RetryError, URLError, TimeoutError) as exc:
         raise GitHubClientError(f"Failed to fetch repo metadata: {exc}") from exc
 
     pushed_at = payload.get("pushed_at")
