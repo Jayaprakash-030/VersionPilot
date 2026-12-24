@@ -15,6 +15,7 @@ from app.tools import rules_extractor
 # prompt text, bump PROMPTS_VERSION and add its new fingerprint here.
 KNOWN_FINGERPRINTS = {
     "1.0": "eb60b21cc2483039",
+    "1.1": "d3d61dd71be6a7b5",
 }
 
 
