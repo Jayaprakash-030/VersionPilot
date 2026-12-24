@@ -6,7 +6,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from app.agents.critic_node import _deterministic_check, critic_node
+from app.agents.critic_node import RISK_LABELS, _deterministic_check, critic_node
 from app.agents.graph import should_retry_or_report
 from app.agents.state import create_initial_state
 
@@ -77,7 +77,7 @@ class TestDeterministicCheck:
     def test_low_risk_with_high_vulns_fails(self):
         state = _state(
             security_metrics={"critical": 0, "high": 3, "medium": 0, "low": 0},
-            risk_level="healthy",
+            risk_level="low",
             health_score=50.0,
         )
         passed, feedback = _deterministic_check(state)
@@ -103,7 +103,7 @@ class TestDeterministicCheck:
         assert passed is False
 
     def test_medium_risk_with_high_vuln_passes(self):
-        # Medium risk with high vulns is not flagged — only low/healthy is
+        # Medium risk with high vulns is not flagged, only Low is
         state = _state(
             security_metrics={"critical": 0, "high": 1, "medium": 0, "low": 0},
             risk_level="Medium",
@@ -217,3 +217,30 @@ class TestShouldRetryOrReport:
     def test_one_retry_still_goes_to_recovery(self):
         state = _state(critic_passed=False, retry_count=1)
         assert should_retry_or_report(state) == "recovery"
+
+
+class TestRiskLabels:
+    def test_labels_match_what_scoring_produces(self):
+        from app.core.pipeline import determine_risk_level
+
+        produced = {
+            determine_risk_level(score, []).lower() for score in (0.0, 49.0, 50.0, 74.0, 75.0, 100.0)
+        }
+        produced.add(determine_risk_level(90.0, ["v1_pipeline"]).lower())
+        assert produced <= set(RISK_LABELS)
+
+    def test_unknown_risk_with_high_vulns_is_not_flagged_as_low(self):
+        state = _state(
+            security_metrics={"critical": 0, "high": 2, "medium": 0, "low": 0},
+            risk_level="Unknown",
+            health_score=40.0,
+        )
+        passed, _ = _deterministic_check(state)
+        assert passed is True
+
+    def test_prompt_names_the_real_labels(self):
+        from app.agents.critic_node import _SYSTEM_PROMPT
+
+        for label in ("Low", "Medium", "High", "Unknown"):
+            assert f'"{label}"' in _SYSTEM_PROMPT
+        assert "healthy" not in _SYSTEM_PROMPT.lower()
