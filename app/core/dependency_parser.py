@@ -13,13 +13,19 @@ from __future__ import annotations
 import base64
 import json
 import os
+import re
 import tomllib
 from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
+from packaging.requirements import InvalidRequirement, Requirement
+from packaging.specifiers import InvalidSpecifier, SpecifierSet
+from packaging.version import InvalidVersion, Version
+
 from .github_client import parse_repo_url
-from .models import DependencyMetrics, DependencySpec
+from .http import USER_AGENT
+from .models import DependencySpec
 from .retry import RetryError, run_with_retry
 
 
@@ -35,6 +41,10 @@ class DependencyParserError(Exception):
 MANIFEST_FILENAMES = frozenset({"requirements.txt", "pyproject.toml"})
 MAX_MANIFEST_FILES = 20
 
+_NAME_SEPARATORS = re.compile(r"[-_.]+")
+# Fallback for lines PEP 508 rejects: a name, optional [extras], then the rule.
+_FALLBACK_SPLIT = re.compile(r"^(?P<name>[A-Za-z0-9][A-Za-z0-9._-]*)\s*(?:\[[^\]]*\])?\s*(?P<rule>.*)$")
+
 
 def _github_headers() -> dict[str, str]:
     """Build the headers for GitHub API requests, adding the GITHUB_TOKEN environment variable as a login when it is set.
@@ -43,7 +53,7 @@ def _github_headers() -> dict[str, str]:
     """
     headers = {
         "Accept": "application/vnd.github+json",
-        "User-Agent": "ai-health-inspector/0.1",
+        "User-Agent": USER_AGENT,
     }
     token = os.environ.get("GITHUB_TOKEN")
     if token:
@@ -51,51 +61,185 @@ def _github_headers() -> dict[str, str]:
     return headers
 
 
-def _extract_name_version(dep: str) -> DependencySpec | None:
-    """Split one requirement line, such as "requests[socks]>=2.0; python_version>'3.8'", into name and version.
+def normalize_package_name(name: str) -> str:
+    """Normalize a package name the way PyPI does (PEP 503).
 
-    Steps: drop everything after ";" (environment markers, conditions on
-    when the package applies); split at the first operator found, checked in
-    the order ==, >=, <=, ~=, !=, >, <; and drop any "[extras]" from the name.
-    Whatever follows the operator becomes the version, so "pkg>=1.0,<2.0"
-    gives version "1.0,<2.0" and "pkg!=1.5" gives "1.5". Names are not
-    lower-cased, and URL forms like "pkg @ https://..." keep the whole text as
-    the name.
+    Lower-cases the name and turns every run of "-", "_" and "." into a
+    single "-", so "Django", "typing_extensions" and "Typing.Extensions"
+    compare equal to "django" and "typing-extensions".
+    """
+    return _NAME_SEPARATORS.sub("-", name.strip()).lower()
+
+
+def lower_bound_of(specifier: str | None) -> str | None:
+    """Return the lowest version a version rule allows, or None if it has none.
+
+    The smallest version named by a ">=", ">", "==", "~=" or "===" clause
+    wins, so ">=2.0,<3" gives "2.0" and "<=2,>=1" gives "1". Rules with no
+    lower bound, such as "<3" or "!=1.5", give None, as does text that is not
+    a valid PEP 440 rule.
+    """
+    if not specifier:
+        return None
+    try:
+        spec_set = SpecifierSet(specifier)
+    except InvalidSpecifier:
+        return None
+    bounds: list[Version] = []
+    for spec in spec_set:
+        if spec.operator in (">=", ">", "==", "~=", "==="):
+            try:
+                bounds.append(Version(spec.version.rstrip(".*")))
+            except InvalidVersion:
+                continue
+    if not bounds:
+        return None
+    return str(min(bounds))
+
+
+_OPERATOR_ORDER = {"===": 0, "==": 0, "~=": 1, ">=": 2, ">": 2, "!=": 3, "<=": 4, "<": 4}
+
+
+def _clean_specifier(spec_set: SpecifierSet) -> str | None:
+    """Write a SpecifierSet as one stable string, lower bounds first (">=2.0,<3"), or None when empty."""
+    clauses = sorted(
+        spec_set,
+        key=lambda spec: (_OPERATOR_ORDER.get(spec.operator, 5), spec.version, spec.operator),
+    )
+    return ",".join(str(spec) for spec in clauses) or None
+
+
+def _spec_from_rule(name: str, rule: str | None) -> DependencySpec:
+    """Build a DependencySpec from a name and a PEP 440 version rule (or None)."""
+    specifier = rule.strip() if rule and rule.strip() else None
+    if specifier:
+        try:
+            specifier = _clean_specifier(SpecifierSet(specifier))
+        except InvalidSpecifier:
+            pass
+    return DependencySpec(
+        name=normalize_package_name(name),
+        version=lower_bound_of(specifier),
+        specifier=specifier,
+    )
+
+
+def _extract_name_version(dep: str) -> DependencySpec | None:
+    """Split one requirement line, such as "requests[socks]>=2.0,<3; python_version>'3.8'", into name and version rule.
+
+    The line is read with the packaging library's PEP 508 parser, which
+    understands extras ("[socks]"), environment markers (the part after
+    ";"), URL forms ("pkg @ https://...") and multi-clause rules. The name is
+    normalized (normalize_package_name), the rule is kept whole in
+    ``specifier`` (">=2.0,<3"), and ``version`` is its lower bound ("2.0").
+    Lines the strict parser rejects, such as "pkg>=1.0 # note" or a stray
+    space inside the rule, fall back to a simple split at the first operator.
 
     Returns:
-        A DependencySpec, or None for a blank line or a line with an operator
-        but no name.
+        A DependencySpec, or None for a blank line or a line with no name.
     """
-    base = dep.split(";", 1)[0].strip()
-    if not base:
+    base = dep.split(" #", 1)[0].strip()
+    if not base or base.startswith("#"):
         return None
 
-    for separator in ("==", ">=", "<=", "~=", "!=", ">", "<"):
-        if separator in base:
-            name, version = base.split(separator, 1)
-            name = name.strip()
-            version = version.strip() or None
-            if name:
-                if "[" in name:
-                    name = name.split("[", 1)[0].strip()
-                return DependencySpec(name=name, version=version)
-            return None
+    try:
+        requirement = Requirement(base)
+    except InvalidRequirement:
+        requirement = None
 
-    if "[" in base:
-        base = base.split("[", 1)[0].strip()
+    if requirement is not None:
+        return _spec_from_rule(requirement.name, str(requirement.specifier) or None)
 
-    return DependencySpec(name=base, version=None)
+    base = base.split(";", 1)[0].strip()
+    match = _FALLBACK_SPLIT.match(base)
+    if not match:
+        return None
+    name = match.group("name").strip()
+    if not name:
+        return None
+    rule = match.group("rule").replace(" ", "") or None
+    return _spec_from_rule(name, rule)
+
+
+def _poetry_rule_to_pep440(rule: str) -> str:
+    """Translate Poetry's "^" and "~" version rules into PEP 440, leaving anything else unchanged.
+
+    Poetry is another Python packaging tool with its own shorthand:
+    "^1.2.3" means ">=1.2.3,<2.0.0" (the first non-zero part may not change)
+    and "~1.2" means ">=1.2,<1.3". "*" means any version and gives "".
+    Comma-separated clauses are translated one by one.
+    """
+    clauses: list[str] = []
+    for raw_clause in rule.split(","):
+        clause = raw_clause.strip()
+        if not clause or clause == "*":
+            continue
+        if clause[0] in "^~" and not clause.startswith("~="):
+            operator, raw_version = clause[0], clause[1:].strip()
+            try:
+                release = Version(raw_version).release
+            except InvalidVersion:
+                clauses.append(clause)
+                continue
+            if operator == "^":
+                upper_index = next((i for i, part in enumerate(release) if part != 0), len(release) - 1)
+            else:
+                upper_index = 1 if len(release) > 1 else 0
+            upper = list(release[: upper_index + 1])
+            upper[-1] += 1
+            upper += [0] * (len(release) - len(upper))
+            clauses.append(f">={raw_version},<{'.'.join(str(n) for n in upper)}")
+            continue
+        if clause[0].isdigit():
+            clauses.append(f"=={clause}")
+            continue
+        clauses.append(clause)
+    return ",".join(clauses)
+
+
+def _combine_specs(first: DependencySpec, second: DependencySpec) -> DependencySpec:
+    """Merge two entries for the same package into one, joining their version rules.
+
+    "pkg>=1.0" and "pkg<2" become ">=1.0,<2". A side with no rule adds
+    nothing. If the two rules cannot be joined (one is not valid PEP 440, or
+    both pin different exact versions, as two subprojects in one repo might),
+    the first entry is kept unchanged.
+    """
+    if not second.specifier:
+        return first
+    if not first.specifier:
+        return DependencySpec(first.name, second.version, second.specifier)
+    try:
+        left, right = SpecifierSet(first.specifier), SpecifierSet(second.specifier)
+    except InvalidSpecifier:
+        return first
+    pins = {s.version for s in list(left) + list(right) if s.operator in ("==", "===")}
+    if len(pins) > 1:
+        return first
+    merged = _clean_specifier(left & right)
+    return DependencySpec(first.name, lower_bound_of(merged), merged)
+
+
+def _merge_into(specs: list[DependencySpec], index: dict[str, int], spec: DependencySpec) -> None:
+    """Add one spec to a list, or merge it into the entry already there for the same package."""
+    if spec.name in index:
+        position = index[spec.name]
+        specs[position] = _combine_specs(specs[position], spec)
+        return
+    index[spec.name] = len(specs)
+    specs.append(spec)
 
 
 def parse_requirements_specs(requirements_text: str) -> list[DependencySpec]:
     """Turn the text of a requirements.txt file into a list of dependencies, one per package name.
 
     Blank lines, comments ("#") and option lines that include other files or
-    editable installs (-r, -c, -e and their long forms) are skipped. If a name
-    appears twice, only the first line is kept.
+    editable installs (-r, -c, -e and their long forms) are skipped. If a
+    package appears twice, the two entries are merged into one, joining their
+    version rules (see _combine_specs).
     """
     specs: list[DependencySpec] = []
-    seen_names: set[str] = set()
+    index: dict[str, int] = {}
 
     for raw_line in requirements_text.splitlines():
         line = raw_line.strip()
@@ -106,9 +250,8 @@ def parse_requirements_specs(requirements_text: str) -> list[DependencySpec]:
             continue
 
         spec = _extract_name_version(line)
-        if spec and spec.name not in seen_names:
-            specs.append(spec)
-            seen_names.add(spec.name)
+        if spec:
+            _merge_into(specs, index, spec)
 
     return specs
 
@@ -124,8 +267,9 @@ def parse_pyproject_specs(pyproject_text: str) -> list[DependencySpec]:
     It reads three places, in this order: [project] dependencies, every group
     in [project.optional-dependencies], and [tool.poetry.dependencies]
     (Poetry is another Python packaging tool; its "python" entry is skipped).
-    The first time a name appears wins. Poetry versions are kept as written,
-    for example "^1.2", which the freshness check cannot compare.
+    A package listed more than once becomes one entry with the version rules
+    joined (see _combine_specs). Poetry's "^1.2" and "~1.2" rules are
+    translated into PEP 440 (">=1.2,<2.0") so they can be compared.
 
     Raises:
         DependencyParserError: If the text is not valid TOML (the config
@@ -137,14 +281,13 @@ def parse_pyproject_specs(pyproject_text: str) -> list[DependencySpec]:
         raise DependencyParserError("Could not parse pyproject.toml") from exc
 
     specs: list[DependencySpec] = []
-    seen_names: set[str] = set()
+    index: dict[str, int] = {}
 
     def _add_raw_dep(raw_dep: str) -> None:
-        """Parse one requirement string and add it to the results unless that name is already there."""
+        """Parse one requirement string and add it to the results, merging with an earlier entry for the same package."""
         spec = _extract_name_version(raw_dep)
-        if spec and spec.name not in seen_names:
-            specs.append(spec)
-            seen_names.add(spec.name)
+        if spec:
+            _merge_into(specs, index, spec)
 
     # PEP 621 style: [project] dependencies = [...]
     project_deps = data.get("project", {}).get("dependencies", [])
@@ -169,17 +312,17 @@ def parse_pyproject_specs(pyproject_text: str) -> list[DependencySpec]:
             if name.lower() == "python":
                 continue
 
-            version: str | None = None
+            rule: str | None = None
             if isinstance(value, str):
-                version = value.strip() or None
+                rule = value.strip() or None
             elif isinstance(value, dict):
                 raw_version = value.get("version")
                 if isinstance(raw_version, str):
-                    version = raw_version.strip() or None
+                    rule = raw_version.strip() or None
 
-            if name not in seen_names:
-                specs.append(DependencySpec(name=str(name), version=version))
-                seen_names.add(str(name))
+            if rule:
+                rule = _poetry_rule_to_pep440(rule) or None
+            _merge_into(specs, index, _spec_from_rule(str(name), rule))
 
     return specs
 
@@ -196,8 +339,8 @@ def _fetch_file_content(repo_url: str, path: str, timeout_seconds: int = 8) -> s
     encoding), so this decodes it to UTF-8 text. It reads the default branch.
 
     Raises:
-        RetryError: If the request fails (any HTTP error, including 404,
-            arrives wrapped this way).
+        HTTPError: For an error not worth retrying, such as 404 (no such file).
+        RetryError: If a temporary failure (network, 429, 5xx) kept failing.
     """
     ref = parse_repo_url(repo_url)
     api_url = f"https://api.github.com/repos/{ref.owner}/{ref.repo}/contents/{path}"
@@ -223,7 +366,8 @@ def _fetch_default_branch(repo_url: str, timeout_seconds: int = 8) -> str:
     """Ask GitHub for the repo's default branch name, falling back to "main" if the reply has none.
 
     Raises:
-        RetryError: If the request fails.
+        HTTPError: For an error not worth retrying, such as 404.
+        RetryError: If a temporary failure kept failing.
     """
     ref = parse_repo_url(repo_url)
     api_url = f"https://api.github.com/repos/{ref.owner}/{ref.repo}"
@@ -256,7 +400,8 @@ def _discover_dependency_manifest_paths(
     included) and ordering is plain alphabetical, not by depth.
 
     Raises:
-        RetryError: If either GitHub request fails.
+        HTTPError: For an error not worth retrying, such as 404.
+        RetryError: If a temporary failure kept failing.
     """
     ref = parse_repo_url(repo_url)
     default_branch = _fetch_default_branch(repo_url, timeout_seconds=timeout_seconds)
@@ -288,18 +433,21 @@ def _discover_dependency_manifest_paths(
 
 
 def _merge_dependency_specs(spec_groups: list[list[DependencySpec]]) -> list[DependencySpec]:
-    """Join several dependency lists into one, keeping only the first entry for each package name.
+    """Join several dependency lists into one entry per package, merging version rules.
 
-    Also used by local_project.py, even though the leading underscore marks
-    it as private to this file.
+    Names are compared after PEP 503 normalization. Rules are joined as in
+    _combine_specs, so two files that pin different exact versions keep the
+    first file's pin. Also used by local_project.py, even though the leading
+    underscore marks it as private to this file.
     """
     merged: list[DependencySpec] = []
-    seen_names: set[str] = set()
+    index: dict[str, int] = {}
     for specs in spec_groups:
         for spec in specs:
-            if spec.name not in seen_names:
-                merged.append(spec)
-                seen_names.add(spec.name)
+            normalized = DependencySpec(
+                normalize_package_name(spec.name), spec.version, spec.specifier
+            )
+            _merge_into(merged, index, normalized)
     return merged
 
 
@@ -321,9 +469,8 @@ def fetch_dependencies(repo_url: str, timeout_seconds: int = 8) -> list[Dependen
             error happened; the message joins all the errors.
         GitHubClientError: If the URL is not a valid GitHub URL (not caught here).
 
-    Note: the "404 means no files" branches only trigger on a bare HTTPError.
-    In normal use run_with_retry wraps a 404 in RetryError, so a 404 is
-    recorded as an error instead.
+    A 404 from GitHub (no such repo or file) is not an error here: it just
+    means there is nothing to read at that path.
     """
     dependency_groups: list[list[DependencySpec]] = []
     manifest_available = False
@@ -375,13 +522,3 @@ def fetch_dependencies(repo_url: str, timeout_seconds: int = 8) -> list[Dependen
         return []
 
     raise DependencyParserError("; ".join(errors))
-
-
-def fetch_dependency_metrics(repo_url: str, timeout_seconds: int = 8) -> DependencyMetrics:
-    """Count a GitHub repo's dependencies, leaving the outdated count at 0 (no PyPI lookups are made).
-
-    Not used by the pipeline, which builds DependencyMetrics itself; only
-    kept as a helper.
-    """
-    dependencies = fetch_dependencies(repo_url, timeout_seconds=timeout_seconds)
-    return DependencyMetrics(total_dependencies=len(dependencies), outdated_dependencies=0)

@@ -1,0 +1,288 @@
+{
+ "info": {
+  "description": "# Pydantic\n\nData validation using Python type hints.\n",
+  "home_page": null,
+  "name": "pydantic",
+  "project_urls": {
+   "Changelog": "https://pydantic.dev/docs/validation/latest/get-started/changelog/",
+   "Documentation": "https://pydantic.dev/docs/validation/latest/get-started/",
+   "Funding": "https://github.com/sponsors/samuelcolvin",
+   "Homepage": "https://github.com/pydantic/pydantic",
+   "Source": "https://github.com/pydantic/pydantic"
+  },
+  "summary": "Data validation using Python type hints",
+  "version": "2.14.4"
+ },
+ "releases": {
+  "1.10.0": [
+   {
+    "filename": "pydantic-1.10.0-cp310-cp310-macosx_10_9_x86_64.whl",
+    "yanked": false
+   }
+  ],
+  "1.10.0a1": [
+   {
+    "filename": "pydantic-1.10.0a1-cp310-cp310-macosx_10_9_x86_64.whl",
+    "yanked": false
+   }
+  ],
+  "1.10.0a2": [
+   {
+    "filename": "pydantic-1.10.0a2-cp310-cp310-macosx_10_9_x86_64.whl",
+    "yanked": false
+   }
+  ],
+  "1.10.0b1": [
+   {
+    "filename": "pydantic-1.10.0b1-cp310-cp310-macosx_10_9_x86_64.whl",
+    "yanked": false
+   }
+  ],
+  "1.10.1": [
+   {
+    "filename": "pydantic-1.10.1-cp310-cp310-macosx_10_9_x86_64.whl",
+    "yanked": false
+   }
+  ],
+  "1.10.10": [
+   {
+    "filename": "pydantic-1.10.10-cp310-cp310-macosx_10_9_x86_64.whl",
+    "yanked": false
+   }
+  ],
+  "1.10.11": [
+   {
+    "filename": "pydantic-1.10.11-cp310-cp310-macosx_10_9_x86_64.whl",
+    "yanked": false
+   }
+  ],
+  "1.10.12": [
+   {
+    "filename": "pydantic-1.10.12-cp310-cp310-macosx_10_9_x86_64.whl",
+    "yanked": false
+   }
+  ],
+  "1.10.13": [
+   {
+    "filename": "pydantic-1.10.13-cp310-cp310-macosx_10_9_x86_64.whl",
+    "yanked": false
+   }
+  ],
+  "1.10.14": [
+   {
+    "filename": "pydantic-1.10.14-cp310-cp310-macosx_10_9_x86_64.whl",
+    "yanked": false
+   }
+  ],
+  "1.10.15": [
+   {
+    "filename": "pydantic-1.10.15-cp310-cp310-macosx_10_9_x86_64.whl",
+    "yanked": false
+   }
+  ],
+  "1.10.16": [
+   {
+    "filename": "pydantic-1.10.16-cp310-cp310-macosx_10_9_x86_64.whl",
+    "yanked": false
+   }
+  ],
+  "1.10.17": [
+   {
+    "filename": "pydantic-1.10.17-cp310-cp310-macosx_10_9_x86_64.whl",
+    "yanked": false
+   }
+  ],
+  "1.10.18": [
+   {
+    "filename": "pydantic-1.10.18-cp310-cp310-macosx_10_9_x86_64.whl",
+    "yanked": false
+   }
+  ],
+  "1.10.19": [
+   {
+    "filename": "pydantic-1.10.19-cp310-cp310-macosx_10_9_x86_64.whl",
+    "yanked": false
+   }
+  ],
+  "1.10.2": [
+   {
+    "filename": "pydantic-1.10.2-cp310-cp310-macosx_10_9_x86_64.whl",
+    "yanked": false
+   }
+  ],
+  "1.10.20": [
+   {
+    "filename": "pydantic-1.10.20-cp310-cp310-macosx_10_9_x86_64.whl",
+    "yanked": false
+   }
+  ],
+  "1.10.21": [
+   {
+    "filename": "pydantic-1.10.21-cp310-cp310-macosx_10_9_x86_64.whl",
+    "yanked": false
+   }
+  ],
+  "1.10.22": [
+   {
+    "filename": "pydantic-1.10.22-cp310-cp310-macosx_10_9_x86_64.whl",
+    "yanked": false
+   }
+  ],
+  "1.10.23": [
+   {
+    "filename": "pydantic-1.10.23-cp310-cp310-macosx_10_9_x86_64.whl",
+    "yanked": false
+   }
+  ],
+  "1.10.24": [
+   {
+    "filename": "pydantic-1.10.24-cp310-cp310-macosx_10_9_x86_64.whl",
+    "yanked": false
+   }
+  ],
+  "1.10.25": [
+   {
+    "filename": "pydantic-1.10.25-cp310-cp310-macosx_10_9_x86_64.whl",
+    "yanked": false
+   }
+  ],
+  "1.10.26": [
+   {
+    "filename": "pydantic-1.10.26-cp310-cp310-macosx_10_9_x86_64.whl",
+    "yanked": false
+   }
+  ],
+  "1.10.27": [
+   {
+    "filename": "pydantic-1.10.27-cp310-cp310-macosx_10_9_x86_64.whl",
+    "yanked": false
+   }
+  ],
+  "1.10.3": [
+   {
+    "filename": "pydantic-1.10.3-cp310-cp310-macosx_10_9_x86_64.whl",
+    "yanked": true
+   }
+  ],
+  "1.10.4": [
+   {
+    "filename": "pydantic-1.10.4-cp310-cp310-macosx_10_9_x86_64.whl",
+    "yanked": false
+   }
+  ],
+  "1.10.5": [
+   {
+    "filename": "pydantic-1.10.5-cp310-cp310-macosx_10_9_x86_64.whl",
+    "yanked": false
+   }
+  ],
+  "1.10.6": [
+   {
+    "filename": "pydantic-1.10.6-cp310-cp310-macosx_10_9_x86_64.whl",
+    "yanked": false
+   }
+  ],
+  "1.10.7": [
+   {
+    "filename": "pydantic-1.10.7-cp310-cp310-macosx_10_9_x86_64.whl",
+    "yanked": false
+   }
+  ],
+  "1.10.8": [
+   {
+    "filename": "pydantic-1.10.8-cp310-cp310-macosx_10_9_x86_64.whl",
+    "yanked": false
+   }
+  ],
+  "1.10.9": [
+   {
+    "filename": "pydantic-1.10.9-cp310-cp310-macosx_10_9_x86_64.whl",
+    "yanked": false
+   }
+  ],
+  "1.9.2": [
+   {
+    "filename": "pydantic-1.9.2-cp310-cp310-macosx_10_9_x86_64.whl",
+    "yanked": false
+   }
+  ],
+  "2.0": [
+   {
+    "filename": "pydantic-2.0-py3-none-any.whl",
+    "yanked": false
+   }
+  ],
+  "2.0.1": [
+   {
+    "filename": "pydantic-2.0.1-py3-none-any.whl",
+    "yanked": false
+   }
+  ],
+  "2.0.2": [
+   {
+    "filename": "pydantic-2.0.2-py3-none-any.whl",
+    "yanked": false
+   }
+  ],
+  "2.0.3": [
+   {
+    "filename": "pydantic-2.0.3-py3-none-any.whl",
+    "yanked": false
+   }
+  ],
+  "2.0a1": [
+   {
+    "filename": "pydantic-2.0a1-py3-none-any.whl",
+    "yanked": false
+   }
+  ],
+  "2.0a2": [
+   {
+    "filename": "pydantic-2.0a2-py3-none-any.whl",
+    "yanked": false
+   }
+  ],
+  "2.0a3": [
+   {
+    "filename": "pydantic-2.0a3-py3-none-any.whl",
+    "yanked": false
+   }
+  ],
+  "2.0a4": [
+   {
+    "filename": "pydantic-2.0a4-py3-none-any.whl",
+    "yanked": false
+   }
+  ],
+  "2.0b1": [
+   {
+    "filename": "pydantic-2.0b1-py3-none-any.whl",
+    "yanked": false
+   }
+  ],
+  "2.0b2": [
+   {
+    "filename": "pydantic-2.0b2-py3-none-any.whl",
+    "yanked": false
+   }
+  ],
+  "2.0b3": [
+   {
+    "filename": "pydantic-2.0b3-py3-none-any.whl",
+    "yanked": false
+   }
+  ],
+  "2.1.0": [
+   {
+    "filename": "pydantic-2.1.0-py3-none-any.whl",
+    "yanked": false
+   }
+  ],
+  "2.14.4": [
+   {
+    "filename": "pydantic-2.14.4-py3-none-any.whl",
+    "yanked": false
+   }
+  ]
+ }
+}

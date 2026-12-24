@@ -57,5 +57,63 @@ and there may be some incompatible changes in edge cases, especially when
         self.assertTrue(all(f["confidence"] == "regex_heuristic" for f in result["findings"]))
 
 
+    def _findings(self, notes: str) -> list[tuple[str, str]]:
+        result = ChangelogAnalyzer().analyze_release_notes("lib", "1.0", "2.0", notes)
+        return [(f["category"], f["text"]) for f in result["findings"]]
+
+    def test_breaking_prefix_styles_are_detected(self) -> None:
+        notes = """
+- Breaking: `connect()` now requires a timeout argument
+- BREAKING CHANGE: the config file moved to pyproject.toml
+- feat(api)!: return a dict instead of a tuple from `load()`
+- [breaking] rename the `--out` flag to `--output`
+- Dropped support for Python 3.8 and older versions
+"""
+        categories = [c for c, _ in self._findings(notes)]
+        self.assertEqual(categories, ["breaking_change"] * 5)
+
+    def test_future_removal_is_a_deprecation_but_past_removal_is_breaking(self) -> None:
+        notes = """
+- `old_api()` will be removed in 3.0, use `new_api()` instead
+- Support for the `legacy` backend is scheduled for removal next year
+- Removed the deprecated `json_encoders` setting from the config
+- Deprecate `Model.copy()` in favour of `Model.model_copy()`
+"""
+        self.assertEqual(
+            [c for c, _ in self._findings(notes)],
+            ["deprecation", "deprecation", "breaking_change", "deprecation"],
+        )
+
+    def test_section_headings_classify_plain_bullets(self) -> None:
+        notes = """
+### Breaking Changes
+- Rename `Config` to `model_config` on all models
+- Fixed a typo in the validation error message text
+### Deprecations
+- `parse_obj` is superseded by `model_validate` everywhere
+### Fixes
+- Rename an internal helper used by the plugin system
+"""
+        self.assertEqual(
+            self._findings(notes),
+            [
+                ("breaking_change", "Rename `Config` to `model_config` on all models"),
+                ("deprecation", "`parse_obj` is superseded by `model_validate` everywhere"),
+            ],
+        )
+
+
+    def test_fixing_a_deprecation_warning_is_not_a_deprecation(self) -> None:
+        notes = """
+- Fix deprecation warning in V1 `isinstance` check for generic models
+- Silence the DeprecationWarning raised when importing `pkg.compat`
+- Deprecate `Field.include` in favour of the new serializer options
+"""
+        self.assertEqual(
+            self._findings(notes),
+            [("deprecation", "Deprecate `Field.include` in favour of the new serializer options")],
+        )
+
+
 if __name__ == "__main__":
     unittest.main()
