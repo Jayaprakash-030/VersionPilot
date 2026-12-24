@@ -1,3 +1,10 @@
+"""Use an LLM to pull deprecated and removed APIs out of a package's release notes.
+
+LLM means large language model, here OpenAI's, reached through
+app/agents/llm_client.py. RulesExtractor turns free-text notes into "rules"
+(old symbol, replacement, severity, note) that DeprecatedAPIScanner then looks
+for in the code. Used by the evidence agent node and the MCP check_upgrade tool.
+"""
 from __future__ import annotations
 
 import json
@@ -29,10 +36,21 @@ If no deprecations are found, return [].
 
 
 class RulesExtractor:
-    """Extracts deprecation rules from package release notes via LLM."""
+    """Extracts deprecation rules from package release notes via LLM.
+
+    After each call, last_extraction_status says how it went ("not_run",
+    "skipped", "unavailable", "ok" or "error") and last_extraction_error holds
+    the error message, so callers can report why no rules came back.
+    """
 
     def __init__(self, llm_client: Optional[LLMClient] = None) -> None:
-        """Create an extractor with an optional or auto-detected LLM client."""
+        """Create an extractor with an optional or auto-detected LLM client.
+
+        Args:
+            llm_client: The client to use. When None, a new LLMClient is made
+                only if an OPENAI_API_KEY is set; otherwise self.llm stays
+                None and every extraction reports "unavailable".
+        """
         self.last_extraction_status = "not_run"
         self.last_extraction_error = ""
         if llm_client is not None:
@@ -41,7 +59,18 @@ class RulesExtractor:
             self.llm = LLMClient() if LLMClient.is_available() else None
 
     def extract_rules(self, package_name: str, notes_text: str) -> list[dict]:
-        """Return a list of rule dicts, or [] if LLM unavailable / nothing found."""
+        """Return a list of rule dicts, or [] if no LLM is available or nothing is found.
+
+        Sends _SYSTEM_PROMPT plus the package name and notes to the LLM (reply
+        capped at 512 tokens) and expects a bare JSON array back. Never
+        raises: empty notes set status "skipped", no LLM sets "unavailable",
+        and a reply that is not a JSON array, or any other failure, sets
+        "error" with the reason in last_extraction_error.
+
+        Returns:
+            The LLM's items as given, each expected to hold symbol,
+            replacement, severity and note. They are not checked here.
+        """
         self.last_extraction_error = ""
         if not notes_text.strip():
             self.last_extraction_status = "skipped"
@@ -65,7 +94,17 @@ class RulesExtractor:
             return []
 
     def build_rules_dict(self, package_name: str, notes_text: str) -> dict:
-        """Return a rules dict in the scanner rules schema for one package."""
+        """Return a rules dict in the scanner rules schema for one package.
+
+        Calls extract_rules, keeps only items that have a "symbol", and fills
+        missing fields (replacement "", severity "medium", note ""). If a
+        symbol appears twice, the last one wins.
+
+        Returns:
+            {package_name: {"deprecated_symbols": {symbol: {replacement,
+            severity, note}}}}, the shape DeprecatedAPIScanner expects, or {}
+            when nothing was found.
+        """
         rules = self.extract_rules(package_name, notes_text)
         if not rules:
             return {}

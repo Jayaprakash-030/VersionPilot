@@ -1,3 +1,10 @@
+"""The tool registry: one object whose methods are the steps the LangGraph agents can run.
+
+ToolRegistry wraps VersionPilot's existing modules (the V1 pipeline,
+dependency parser, release notes fetcher, changelog analyzer, deprecated API
+scanner and migration planner) so that no step ever raises; each returns a
+dict with "status" "ok" or "error". Its main user is app/agents/evidence_node.py.
+"""
 from __future__ import annotations
 
 import subprocess
@@ -34,7 +41,8 @@ class ToolRegistry:
 
         {"status": "error", "error": "<message>"}
 
-    This means callers never crash — they just record failures.
+    This means callers never crash; they just record failures. The class
+    holds no state, so one instance can be reused for a whole run.
     """
 
     # ------------------------------------------------------------------
@@ -42,11 +50,15 @@ class ToolRegistry:
     # ------------------------------------------------------------------
 
     def clone_repo(self, repo_url: str) -> dict[str, Any]:
-        """Shallow-clone a repo to a temp directory.
+        """Shallow-clone a repo to a temp directory so its code can be scanned.
+
+        Shallow means only the latest commit is downloaded (``git clone
+        --depth=1``). Needs git installed and gives up after 120 seconds.
 
         Returns ``{"status": "ok", "repo_path": "<tmp_dir>"}`` on success,
         or ``{"status": "error", "error": "<message>"}`` on failure.
-        The caller is responsible for deleting the temp directory.
+        The caller is responsible for deleting the temp directory; the
+        evidence node does this after the deprecated API scan.
         """
         try:
             tmp_dir = tempfile.mkdtemp(prefix="versionpilot-")
@@ -69,7 +81,21 @@ class ToolRegistry:
     def run_v1_pipeline(
         self, repo_url: str, config_path: str = "config/scoring_v1.yaml"
     ) -> dict[str, Any]:
-        """Run the full V1 pipeline and return the HealthReport as a dict."""
+        """Run the full V1 pipeline and return the HealthReport as a dict.
+
+        The V1 pipeline (app/core/pipeline.py) is the original straight-line
+        health check: GitHub activity, outdated dependencies and known
+        vulnerabilities, turned into scores.
+
+        Args:
+            repo_url: The GitHub repository to check.
+            config_path: The YAML file with the scoring weights.
+
+        Returns:
+            On success: run_id, health_score, risk_level, repo_metrics,
+            dependency_metrics, security_metrics, breakdown, failed_steps,
+            data_completeness and confidence_score.
+        """
         try:
             report = run_pipeline(repo_url=repo_url, config_path=config_path)
             return {
@@ -116,9 +142,15 @@ class ToolRegistry:
         repo_path: str,
         rules: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
-        """Scan for deprecated API usage in a local repo clone.
+        """Scan every Python file in a local repo clone for uses of deprecated APIs.
 
-        ``rules`` should be LLM-extracted (or ``{}`` when none were found).
+        ``rules`` should be LLM-extracted (or ``{}`` when none were found);
+        None counts as ``{}``. With no rules nothing can match, and
+        rules_source says "no_rules_extracted" instead of "dynamic".
+
+        Returns:
+            On success: rules_source, finding_count and findings (each a
+            dict). On failure the dict also carries rules_source.
         """
         effective_rules = rules if rules is not None else {}
         rules_source = "dynamic" if effective_rules else "no_rules_extracted"
@@ -143,7 +175,16 @@ class ToolRegistry:
     # ------------------------------------------------------------------
 
     def fetch_dependency_names(self, repo_url: str) -> dict[str, Any]:
-        """Return the list of dependency package names parsed from the repo."""
+        """Return the dependencies parsed from the repo's files, each with its name and version.
+
+        Uses dependency_parser.fetch_dependencies, which downloads the repo's
+        requirements.txt and pyproject.toml from GitHub. The evidence node
+        uses the result to fetch release notes per dependency.
+
+        Returns:
+            On success: "dependencies", a list of {"name", "version"} dicts
+            (version is None when the package is not pinned).
+        """
         try:
             specs = fetch_dependencies(repo_url)
             return {
@@ -160,7 +201,11 @@ class ToolRegistry:
     # ------------------------------------------------------------------
 
     def fetch_release_notes(self, repo_url: str) -> dict[str, Any]:
-        """Fetch the latest release notes from GitHub for a repo URL."""
+        """Fetch the latest release notes from GitHub for a repo URL.
+
+        Returns:
+            On success: notes_text ("" when there are none) and has_notes.
+        """
         try:
             notes_text = _fetch_release_notes(repo_url)
             return {
@@ -174,7 +219,11 @@ class ToolRegistry:
     def fetch_dependency_release_notes(
         self, package_name: str, version: str | None = None
     ) -> dict[str, Any]:
-        """Fetch release notes for a PyPI package by name."""
+        """Fetch release notes for a PyPI package by name, from ``version`` up to the latest release.
+
+        Passes through the fetcher's dict, whose status can be "ok",
+        "up_to_date" or "not_found".
+        """
         try:
             result = _fetch_dep_release_notes(package_name, version)
             return {"status": result.get("status", "ok"), **result}
@@ -192,7 +241,11 @@ class ToolRegistry:
         from_version: str = "unknown",
         to_version: str = "latest",
     ) -> dict[str, Any]:
-        """Analyze changelog/release notes text for breaking changes and deprecations."""
+        """Analyze changelog/release notes text for breaking changes and deprecations.
+
+        Uses ChangelogAnalyzer, which matches keywords line by line (no LLM).
+        On success the analyzer's result is merged into the reply.
+        """
         try:
             analyzer = ChangelogAnalyzer()
             result = analyzer.analyze_release_notes(
@@ -214,7 +267,11 @@ class ToolRegistry:
         deprecated_findings: list[dict[str, Any]],
         breaking_change_analysis: dict[str, Any],
     ) -> dict[str, Any]:
-        """Generate ordered migration steps from deprecated API findings and breaking changes."""
+        """Generate ordered migration steps from deprecated API findings and breaking changes.
+
+        Uses MigrationPlanner. On success the planner's result is merged into
+        the reply.
+        """
         try:
             planner = MigrationPlanner()
             result = planner.generate_plan(

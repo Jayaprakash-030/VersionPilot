@@ -1,6 +1,7 @@
-"""Read-only MCP server that exposes VersionPilot checks to coding agents.
+"""Read-only MCP server that offers VersionPilot's checks to AI coding agents.
 
-The tool logic lives in :mod:`app.mcp_server.tools` and does not import the
-MCP SDK, so it can be tested and reused without the optional ``mcp`` extra.
-:mod:`app.mcp_server.server` wires those functions into an MCP server.
+MCP means Model Context Protocol, the standard way AI coding tools such as
+Claude Code and Cursor call outside tools. tools.py holds the check logic and
+does not import the MCP SDK, so it works without the optional ``mcp`` extra;
+server.py registers those checks with an MCP server; project.py reads files.
 """

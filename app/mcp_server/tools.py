@@ -1,10 +1,11 @@
-"""VersionPilot checks exposed as read-only MCP tools.
+"""The read-only checks the MCP server offers to AI coding agents.
 
-Every function here returns a plain dict with ``"status": "ok"`` or
-``"status": "error"`` plus an ``error`` and a ``next_step`` hint, so an agent
-always knows what to do next. None of them writes files, installs packages or
-runs project code. They read the project folder and query PyPI, OSV and
-GitHub release notes over the network.
+Tools: health_report, scan_project, get_breaking_changes, check_upgrade and
+suggest_fix, plus upgrade_plan_prompt. Each returns a plain dict with "status"
+"ok", or "error" with an "error" message and a "next_step" hint, so an agent
+always knows what to do next. None writes files, installs packages or runs
+project code; they read the project folder and query PyPI (the Python package
+index), OSV (a public database of known vulnerabilities) and GitHub release notes.
 """
 from __future__ import annotations
 
@@ -61,6 +62,11 @@ RulesExtractorFactory = Callable[[], Any]
 
 
 def _default_rules_extractor() -> Any:
+    """Create the standard RulesExtractor, which asks an LLM (large language model) for deprecated APIs.
+
+    The import happens here, on first use, because RulesExtractor needs the
+    openai package; without an OPENAI_API_KEY it reports "unavailable".
+    """
     from app.tools.rules_extractor import RulesExtractor
 
     return RulesExtractor()
@@ -70,7 +76,15 @@ _rules_extractor_factory: RulesExtractorFactory = _default_rules_extractor
 
 
 def set_rules_extractor_factory(factory: RulesExtractorFactory | None) -> None:
-    """Swap how deprecation rules are extracted (None restores the default)."""
+    """Swap how deprecation rules are extracted (None restores the default).
+
+    Tests use this to plug in a fake extractor so no real LLM is called.
+
+    Args:
+        factory: A function with no arguments that returns an object with
+            build_rules_dict(package, notes_text) and last_extraction_status,
+            or None to go back to _default_rules_extractor.
+    """
     global _rules_extractor_factory
     _rules_extractor_factory = factory or _default_rules_extractor
 
@@ -81,10 +95,17 @@ def set_rules_extractor_factory(factory: RulesExtractorFactory | None) -> None:
 
 
 def _error(message: str, next_step: str) -> dict[str, Any]:
+    """Build the standard error reply: status "error", the message, and a hint for what to try next."""
     return {"status": "error", "error": message, "next_step": next_step}
 
 
 def _project_error(exc: Exception) -> dict[str, Any]:
+    """Turn a problem with the project folder into an error reply with a fitting next-step hint.
+
+    Handles a bad path, a folder with no dependency files and a dependency
+    file that cannot be read. Anything else gets a general "try again, or
+    report a bug" hint.
+    """
     if isinstance(exc, ProjectPathError):
         return _error(str(exc), "Pass the absolute path of the project's root folder.")
     if isinstance(exc, NoDependencyFilesError):
@@ -101,11 +122,24 @@ def _project_error(exc: Exception) -> dict[str, Any]:
 
 
 def _current_version(spec: DependencySpec) -> str | None:
+    """Return the version the project is on now (the lowest version its pin allows), or None if unpinned."""
     return resolve_pin_lower_bound(spec.version)
 
 
 def _query_osv(dependencies: list[DependencySpec], timeout_seconds: int = 8) -> list[dict]:
-    """Run one OSV batch query (read-only) and return its per-dependency results."""
+    """Run one OSV batch query (read-only) and return its per-dependency results.
+
+    Sends every dependency's name and version to OSV in a single request and
+    retries temporary failures through run_with_retry. Called by
+    _vulnerabilities_by_package.
+
+    Returns:
+        One result per dependency, in the same order as ``dependencies``
+        ([] when there are none or the reply has no results list).
+
+    Raises:
+        RetryError, HTTPError, URLError or TimeoutError when the lookup fails.
+    """
     if not dependencies:
         return []
     payload = {"queries": [_dependency_to_osv_query(dep) for dep in dependencies]}
@@ -121,6 +155,7 @@ def _query_osv(dependencies: list[DependencySpec], timeout_seconds: int = 8) -> 
     )
 
     def _operation() -> dict:
+        """Send the prepared request once and return the decoded JSON reply; run_with_retry calls this for each try."""
         with urlopen(request, timeout=timeout_seconds) as response:
             return json.loads(response.read().decode("utf-8"))
 
@@ -132,7 +167,17 @@ def _query_osv(dependencies: list[DependencySpec], timeout_seconds: int = 8) -> 
 def _vulnerabilities_by_package(
     dependencies: list[DependencySpec],
 ) -> tuple[dict[str, dict[str, Any]], str | None]:
-    """Map package name to {severity, ids} for packages with known vulnerabilities."""
+    """Map package name to {severity, ids} for packages with known vulnerabilities.
+
+    Asks OSV once (_query_osv). For each package with vulnerabilities it keeps
+    the highest severity found (low, medium, high or critical, from
+    classify_vulnerability) and up to 10 vulnerability ids. Packages with
+    none are left out. Used by health_report.
+
+    Returns:
+        A pair: the mapping, and an error message or None. A failed OSV lookup
+        gives ({}, message) instead of raising, so the report can still be built.
+    """
     try:
         results = _query_osv(dependencies)
     except (RetryError, HTTPError, URLError, TimeoutError) as exc:
@@ -158,6 +203,7 @@ def _vulnerabilities_by_package(
 
 
 def _releases_link(upstream_repo_url: str | None, package: str) -> str:
+    """Return where a person can read the package's release history: its GitHub releases page if known, else its PyPI history page."""
     if upstream_repo_url:
         return f"{upstream_repo_url}/releases"
     return f"https://pypi.org/project/{package}/#history"
@@ -166,7 +212,25 @@ def _releases_link(upstream_repo_url: str | None, package: str) -> str:
 def _fetch_notes(
     package: str, from_version: str | None, to_version: str | None
 ) -> dict[str, Any]:
-    """Fetch release notes between two versions (to_version None means latest)."""
+    """Fetch release notes between two versions (to_version None means latest).
+
+    First gets the notes from from_version up to the latest release
+    (fetch_dependency_release_notes). If an earlier to_version is asked for,
+    and both the GitHub repo and a starting version are known, the text is
+    replaced with only the notes between the two versions
+    (fetch_release_notes_span); if that range fetch fails, the text is empty
+    and source is "none". If the repo or starting version is unknown, the
+    notes up to the latest release come back even though another to_version
+    was asked for. Used by get_breaking_changes and check_upgrade.
+
+    Returns:
+        The fetcher's dict, with keys such as status ("ok", "up_to_date" or
+        "not_found"), from_version, to_version, latest_version,
+        upstream_repo_url, source and notes_text.
+
+    Raises:
+        ReleaseNotesFetcherError: If PyPI cannot be reached or gives a bad reply.
+    """
     meta = fetch_dependency_release_notes(package, from_version)
     if meta.get("status") == "not_found":
         return meta
@@ -190,6 +254,14 @@ def _fetch_notes(
 
 
 def _changelog_findings(package: str, notes: dict[str, Any]) -> dict[str, Any]:
+    """Pick out the breaking-change and deprecation lines from fetched release notes.
+
+    Uses ChangelogAnalyzer, which matches keywords in the text (no LLM).
+
+    Returns:
+        {"breaking_changes": [...], "deprecations": [...]}, each a list of
+        text lines from the notes.
+    """
     analysis = ChangelogAnalyzer().analyze_release_notes(
         package_name=package,
         from_version=str(notes.get("from_version") or "unknown"),
@@ -381,6 +453,7 @@ def check_upgrade(
     package = package.strip()
 
     def _norm(name: str) -> str:
+        """Normalize a package name so "My_Package" and "my-package" compare equal (PyPI's naming rule)."""
         return re.sub(r"[-_.]+", "-", name).lower()
 
     spec = next((s for s in specs if _norm(s.name) == _norm(package)), None)
@@ -486,9 +559,22 @@ _FROM_IMPORT = re.compile(r"^(\s*)from\s+([\w.]+)\s+import\s+([\w]+)(\s+as\s+\w+
 def _rewrite_line(before: str, old_api: str, replacement: str) -> str | None:
     """Rewrite one line only when it is clearly safe; otherwise return None.
 
-    Safe cases: the full dotted ``old_api`` appears in the line, or the line is
-    ``from <module> import <name>`` for that symbol. A bare method name is never
-    swapped, because ``obj.append`` may not be the deprecated API at all.
+    Safe cases: ``old_api`` appears in the line as a whole name that does not
+    follow a dot (the first match is swapped for ``replacement``), or the line
+    is ``from <module> import <name>`` for that symbol. A name reached through
+    an object, like ``obj.append``, is never swapped, because it may not be the
+    deprecated API at all. A replacement that contains a space is refused.
+    For the import form, the old name is kept as an alias (``as old_name``)
+    when the new name differs, so the rest of the file still works, and any
+    end-of-line comment is kept. Called by suggest_fix.
+
+    Args:
+        before: The original line of code.
+        old_api: The deprecated name, such as "pkg.module.old_func".
+        replacement: The name to use instead.
+
+    Returns:
+        The rewritten line, or None when no safe rewrite exists.
     """
     if not old_api or not replacement or " " in replacement:
         return None
@@ -568,7 +654,15 @@ Upgrade {package}{target} in the project at {project_path} using VersionPilot.
 
 
 def upgrade_plan_prompt(project_path: str, package: str, target_version: str = "") -> str:
-    """Text of the upgrade_plan prompt."""
+    """Fill in the upgrade_plan prompt text for one package.
+
+    Called by the MCP server's upgrade_plan prompt. An empty target_version
+    reads "to its latest version".
+
+    Returns:
+        Step-by-step instructions telling an agent which VersionPilot tools
+        to call, in order, to upgrade the package.
+    """
     target = f" to {target_version}" if target_version else " to its latest version"
     return UPGRADE_PLAN_PROMPT.format(
         package=package, target=target, project_path=project_path

@@ -1,7 +1,10 @@
-"""MCP server (stdio) exposing VersionPilot's read-only checks.
+"""Builds and starts VersionPilot's MCP server, which offers its read-only checks to coding agents.
 
-Start it with ``versionpilot-mcp`` or ``python -m app.mcp_server``.
-Needs the optional extra: ``pip install "versionpilot[mcp]"``.
+MCP (Model Context Protocol) is the standard way AI coding tools such as Claude
+Code and Cursor call outside tools. This file registers the five checks from
+tools.py, plus one prompt, and serves them over stdio (talking through standard
+input and output). Start it with ``versionpilot-mcp`` or ``python -m app.mcp_server``;
+it needs the optional extra ``pip install "versionpilot[mcp]"``. Entry points: build_server, main.
 """
 from __future__ import annotations
 
@@ -58,7 +61,23 @@ TOOL_SPECS: list[tuple[Any, str, str]] = [
 
 
 def build_server() -> Any:
-    """Create the MCP server with VersionPilot's read-only tools and prompt."""
+    """Create the MCP server with VersionPilot's read-only tools and prompt.
+
+    Registers every function in TOOL_SPECS under its own function name, with
+    the title and description given there (those descriptions, not the
+    functions' docstrings, are what AI clients see). Each tool gets the same
+    annotations, hints that tell the client the tool never changes anything,
+    is safe to repeat, and reaches outside services over the network. Also
+    registers the "upgrade_plan" prompt, a ready-made set of steps a client can
+    offer to its user. The MCP SDK is imported here rather than at the top of
+    the file, so the rest of the package works without it. Called by main.
+
+    Returns:
+        The configured MCPServer object, not yet running.
+
+    Raises:
+        ImportError: If the optional "mcp" package is not installed.
+    """
     from mcp.server.mcpserver import MCPServer
     from mcp.types import ToolAnnotations
 
@@ -88,7 +107,15 @@ def build_server() -> Any:
 
 
 def main() -> None:
-    """Console entry point: run the server over stdio."""
+    """Console entry point: build the server and run it over stdio.
+
+    Used by the ``versionpilot-mcp`` command and by ``python -m app.mcp_server``.
+    The AI client starts this process and talks to it through its standard
+    input and output.
+
+    Raises:
+        SystemExit: With an install hint when the optional "mcp" extra is missing.
+    """
     try:
         server = build_server()
     except ImportError as exc:  # pragma: no cover - depends on the environment
