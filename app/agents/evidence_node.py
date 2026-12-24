@@ -2,9 +2,8 @@
 
 In LangGraph (a library for wiring the steps of an AI workflow into a graph), a
 node is one step and the state is the shared dictionary every node reads and
-updates. This node runs after the planner node and before the scoring node. It
-reads repo_url, repo_path and agent_plan; collects GitHub, dependency and
-vulnerability numbers, release notes, breaking changes, deprecated-API use in
+updates. This node runs first, before the scoring node. It reads repo_url and
+repo_path; collects GitHub, dependency and vulnerability numbers, release notes, breaking changes, deprecated-API use in
 the code and a migration plan; and writes them to the state with a provenance
 record (where each piece came from and whether it worked). Main entry point:
 evidence_node.
@@ -39,16 +38,14 @@ def evidence_node(state: VersionPilotState) -> dict:
     2. Fetch the repo's dependency names and versions.
     3. For each dependency, fetch release notes; if there are any, have the
        LLM extract deprecation rules and scan the notes for breaking changes.
-    4. Scan the code for deprecated-API use with the extracted rules, unless
-       the planner listed "deprecated_api_scan" in skip_steps. With no
-       repo_path, the repo is cloned to a temporary folder first and deleted
-       after the scan.
+    4. Scan the code for deprecated-API use with the extracted rules. With
+       no repo_path, the repo is cloned to a temporary folder first and
+       deleted after the scan.
     5. Gather all breaking-change findings into one summary.
     6. Build a migration plan, then let the migration filter drop noisy
        steps, and work out migration_analysis_completeness.
 
-    Reads state keys: repo_url, repo_path, config_version, agent_plan,
-    provenance, failed_steps, migration_analysis_failed_steps, agent_trace,
+    Reads state keys: repo_url, repo_path, config_version, provenance, failed_steps, migration_analysis_failed_steps, agent_trace,
     telemetry.
 
     Returns:
@@ -198,18 +195,7 @@ def evidence_node(state: VersionPilotState) -> dict:
     repo_path: str = state.get("repo_path") or ""
     cloned_tmp: str | None = None
 
-    skip_steps: list[str] = (state.get("agent_plan") or {}).get("skip_steps", [])
-
-    if "deprecated_api_scan" in skip_steps:
-        provenance.append(
-            {
-                "source": "deprecated_api_scan",
-                "timestamp": _now_iso(),
-                "status": "skipped",
-            }
-        )
-        record_migration_check("deprecated_api_scan", "skipped")
-    elif not repo_path:
+    if not repo_path:
         clone_result = registry.clone_repo(state["repo_url"])
         provenance.append(
             {
@@ -225,7 +211,7 @@ def evidence_node(state: VersionPilotState) -> dict:
             failed_steps.append("clone_repo")
             record_migration_check("deprecated_api_scan", "error")
 
-    if repo_path and "deprecated_api_scan" not in skip_steps:
+    if repo_path:
         try:
             # Use LLM-extracted rules when present; empty dict means "no rules
             # found" — do NOT fall back to the static stub JSON.

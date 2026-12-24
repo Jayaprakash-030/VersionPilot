@@ -48,6 +48,8 @@ _NOTES_EMPTY = {"status": "ok", "notes_text": "", "latest_version": "1.0.0"}
 
 _CHANGELOG_OK = {"status": "ok", "breaking_changes": [], "deprecations": ["old_func"]}
 
+_SCAN_EMPTY = {"status": "ok", "finding_count": 0, "findings": []}
+
 _SCAN_OK = {"status": "ok", "finding_count": 1, "findings": [{"symbol": "old_func", "file": "app.py", "line": 5}]}
 
 _MIGRATION_OK = {"status": "ok", "steps": [{"action": "Replace old_func with new_func"}]}
@@ -151,6 +153,7 @@ def test_release_notes_failure_reduces_only_migration_completeness():
     with patch("app.agents.evidence_node.ToolRegistry") as MockRegistry, \
          patch("app.agents.evidence_node.RulesExtractor"):
         registry = MockRegistry.return_value
+        registry.scan_deprecated_apis.return_value = _SCAN_EMPTY
         registry.run_v1_pipeline.return_value = _PIPELINE_OK
         registry.fetch_dependency_names.return_value = {
             "status": "ok",
@@ -162,7 +165,7 @@ def test_release_notes_failure_reduces_only_migration_completeness():
         registry.generate_migration_plan.return_value = _MIGRATION_OK
 
         result = evidence_node(_base_state(
-            agent_plan={"strategy": "lightweight", "skip_steps": ["deprecated_api_scan"]},
+            repo_path="/tmp/example-repo",
         ))
 
     assert result["migration_analysis_completeness"] < 1.0
@@ -319,28 +322,6 @@ def test_no_llm_rules_does_not_use_static_stub():
 # Agent trace
 # ---------------------------------------------------------------------------
 
-def test_lightweight_skip_steps_no_clone_no_scan_no_failure():
-    """Lightweight plan with skip_steps=['deprecated_api_scan'] must not clone, scan,
-    or record a failure — it should record 'skipped' in provenance."""
-    with patch("app.agents.evidence_node.ToolRegistry") as MockRegistry, \
-         patch("app.agents.evidence_node.RulesExtractor") as MockExtractor:
-        registry = MockRegistry.return_value
-        registry.run_v1_pipeline.return_value = _PIPELINE_OK
-        registry.fetch_dependency_names.return_value = _DEP_NAMES_OK
-        registry.fetch_dependency_release_notes.return_value = _NOTES_EMPTY
-        registry.generate_migration_plan.return_value = _MIGRATION_OK
-        MockExtractor.return_value.build_rules_dict.return_value = {}
-
-        state = _base_state(agent_plan={"strategy": "lightweight", "skip_steps": ["deprecated_api_scan"]})
-        result = evidence_node(state)
-
-    registry.clone_repo.assert_not_called()
-    registry.scan_deprecated_apis.assert_not_called()
-    assert "deprecated_api_scan" not in result["failed_steps"]
-    skipped_sources = [p["source"] for p in result["provenance"] if p.get("status") == "skipped"]
-    assert "deprecated_api_scan" in skipped_sources
-
-
 def test_agent_trace_updated():
     """Evidence node appends its completion entry to agent_trace."""
     with patch("app.agents.evidence_node.ToolRegistry") as MockRegistry, \
@@ -364,6 +345,7 @@ def test_up_to_date_and_no_notes_do_not_count_as_migration_failures():
     with patch("app.agents.evidence_node.ToolRegistry") as MockRegistry, \
          patch("app.agents.evidence_node.RulesExtractor"):
         registry = MockRegistry.return_value
+        registry.scan_deprecated_apis.return_value = _SCAN_EMPTY
         registry.run_v1_pipeline.return_value = _PIPELINE_OK
         registry.fetch_dependency_names.return_value = {
             "status": "ok",
@@ -392,7 +374,7 @@ def test_up_to_date_and_no_notes_do_not_count_as_migration_failures():
         registry.generate_migration_plan.return_value = _MIGRATION_OK
 
         result = evidence_node(_base_state(
-            agent_plan={"strategy": "lightweight", "skip_steps": ["deprecated_api_scan"]},
+            repo_path="/tmp/example-repo",
         ))
 
     assert "release_notes:requests" not in result["migration_analysis_failed_steps"]
@@ -405,6 +387,7 @@ def test_migration_filter_updates_plan_and_provenance():
          patch("app.agents.evidence_node.RulesExtractor") as MockExtractor, \
          patch("app.agents.evidence_node.filter_migration_plan") as mock_filter:
         registry = MockRegistry.return_value
+        registry.scan_deprecated_apis.return_value = _SCAN_EMPTY
         registry.run_v1_pipeline.return_value = _PIPELINE_OK
         registry.fetch_dependency_names.return_value = {
             "status": "ok",
@@ -450,7 +433,7 @@ def test_migration_filter_updates_plan_and_provenance():
             "migration_plan": {"status": "ok", "total_steps": 0, "effort_level": "low", "steps": [], "llm_filter": {"status": "ok"}},
         }
 
-        result = evidence_node(_base_state(agent_plan={"strategy": "lightweight", "skip_steps": ["deprecated_api_scan"]}))
+        result = evidence_node(_base_state(repo_path="/tmp/example-repo"))
 
     assert result["migration_plan"]["steps"] == []
     filter_entry = next(p for p in result["provenance"] if p["source"] == "migration_filter")
@@ -477,6 +460,7 @@ def test_migration_filter_error_uses_fallback_plan_and_marks_migration_failure()
          patch("app.agents.evidence_node.RulesExtractor") as MockExtractor, \
          patch("app.agents.evidence_node.filter_migration_plan") as mock_filter:
         registry = MockRegistry.return_value
+        registry.scan_deprecated_apis.return_value = _SCAN_EMPTY
         registry.run_v1_pipeline.return_value = _PIPELINE_OK
         registry.fetch_dependency_names.return_value = _DEP_NAMES_OK
         registry.fetch_dependency_release_notes.return_value = _NOTES_EMPTY
@@ -492,7 +476,7 @@ def test_migration_filter_error_uses_fallback_plan_and_marks_migration_failure()
             "migration_plan": {**original_plan, "llm_filter": {"status": "fallback"}},
         }
 
-        result = evidence_node(_base_state(agent_plan={"strategy": "lightweight", "skip_steps": ["deprecated_api_scan"]}))
+        result = evidence_node(_base_state(repo_path="/tmp/example-repo"))
 
     assert result["migration_plan"]["steps"] == original_plan["steps"]
     assert "migration_filter" in result["migration_analysis_failed_steps"]

@@ -1,9 +1,9 @@
-"""Wires the six agent nodes into one LangGraph workflow and runs it for a repository.
+"""Wires the five agent nodes into one LangGraph workflow and runs it for a repository.
 
 LangGraph is a library for wiring the steps of an AI workflow into a graph; a
 node is one step, and the state is the shared dictionary every node reads and
-updates. The order is planner, evidence, scoring, critic, then either report
-(the end) or recovery, which loops back to scoring. Every node is timed. The
+updates. The order is evidence, scoring, critic, then either report (the end)
+or recovery, which loops back to scoring. Every node is timed. The
 graph is built once when this file is imported. Main entry points: run_graph
 (used by the CLI in app/main.py) and build_graph.
 """
@@ -13,7 +13,6 @@ from langgraph.graph import END, START, StateGraph
 
 from app.agents.critic_node import critic_node
 from app.agents.evidence_node import evidence_node
-from app.agents.planner_node import planner_node
 from app.agents.recovery_node import recovery_node
 from app.agents.report_node import report_node
 from app.agents.scoring_node import scoring_node
@@ -83,12 +82,11 @@ def with_timing(node_name, function):
 
 
 def build_graph() -> StateGraph:
-    """Assemble the six nodes and their connections, then compile them into a runnable graph.
+    """Assemble the five nodes and their connections, then compile them into a runnable graph.
 
-    Edges: start to planner, planner to evidence, evidence to scoring, scoring
-    to critic, critic to report or recovery (decided by
-    should_retry_or_report), recovery back to scoring, and report to the end.
-    Each node is wrapped by with_timing.
+    Edges: start to evidence, evidence to scoring, scoring to critic, critic
+    to report or recovery (decided by should_retry_or_report), recovery back
+    to scoring, and report to the end. Each node is wrapped by with_timing.
 
     Returns:
         The compiled graph, ready for .invoke(state). (The type hint says
@@ -96,15 +94,13 @@ def build_graph() -> StateGraph:
     """
     graph = StateGraph(VersionPilotState)
 
-    graph.add_node("planner", with_timing("planner", planner_node))
     graph.add_node("evidence", with_timing("evidence", evidence_node))
     graph.add_node("scoring", with_timing("scoring", scoring_node))
     graph.add_node("critic", with_timing("critic", critic_node))
     graph.add_node("recovery", with_timing("recovery", recovery_node))
     graph.add_node("report", with_timing("report", report_node))
 
-    graph.add_edge(START, "planner")
-    graph.add_edge("planner", "evidence")
+    graph.add_edge(START, "evidence")
     graph.add_edge("evidence", "scoring")
     graph.add_edge("scoring", "critic")
     graph.add_conditional_edges(

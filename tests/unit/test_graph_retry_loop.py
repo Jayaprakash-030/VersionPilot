@@ -38,7 +38,6 @@ def mock_externals():
     with (
         patch("app.agents.evidence_node.ToolRegistry", return_value=_mock_registry()),
         patch("app.agents.evidence_node.RulesExtractor", return_value=MagicMock(build_rules_dict=MagicMock(return_value={}))),
-        patch("app.agents.planner_node.LLMClient.is_available", return_value=False),
         patch("app.agents.critic_node.LLMClient.is_available", return_value=False),
     ):
         yield

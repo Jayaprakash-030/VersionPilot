@@ -50,7 +50,6 @@ def mock_externals(monkeypatch):
     with (
         patch("app.agents.evidence_node.ToolRegistry", return_value=_mock_registry()),
         patch("app.agents.evidence_node.RulesExtractor", return_value=MagicMock(build_rules_dict=MagicMock(return_value={}))),
-        patch("app.agents.planner_node.LLMClient.is_available", return_value=False),
         patch("app.agents.critic_node.LLMClient.is_available", return_value=False),
     ):
         yield
@@ -59,7 +58,7 @@ def mock_externals(monkeypatch):
 def test_all_nodes_logged_to_trace():
     result = run_graph("https://github.com/psf/requests")
     nodes = [entry["node"] for entry in result["agent_trace"]]
-    assert "planner" in nodes
+    assert "planner" not in nodes
     assert "evidence" in nodes
     assert "scoring" in nodes
     assert "critic" in nodes
