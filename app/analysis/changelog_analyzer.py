@@ -46,20 +46,45 @@ class ChangelogAnalyzer:
     model involved) and deliberately cautious: patterns alone would also match
     headings and general prose, so it keeps only lines that look like real
     changelog bullets, or long lines with a concrete detail such as a code
-    name or version number. Findings are labeled ``regex_heuristic`` because
+    name or version number. It also remembers the heading a bullet sits
+    under, so bullets in a "Breaking changes" or "Deprecations" section count
+    even when they do not repeat those words. Findings are labeled ``regex_heuristic`` because
     the text is not truly understood; treat them as hints to review, not proof.
     """
 
     _BREAKING_PATTERNS = [
-        re.compile(r"\bbreaking(?:\s+changes?|:)\b", re.IGNORECASE),
+        # "Breaking:", "BREAKING CHANGE", "breaking changes", "breaking-change", "[breaking]"
+        re.compile(r"\bbreaking(?:[\s_-]+changes?\b|\s*[:!\]])", re.IGNORECASE),
+        # Conventional-commit style "feat!: ..." or "refactor(api)!: ..."
+        re.compile(r"^\w+(?:\([^)]*\))?!:", re.IGNORECASE),
         re.compile(r"\bremoved\b", re.IGNORECASE),
         re.compile(r"\bincompatible\b", re.IGNORECASE),
-        re.compile(r"\bno longer supported\b", re.IGNORECASE),
+        re.compile(r"\bno longer (?:supported|available|accepted|allowed|works?)\b", re.IGNORECASE),
+        re.compile(r"\bdrop(?:ped|s)? support\b", re.IGNORECASE),
+    ]
+    # A removal that has not happened yet is a deprecation, even though the
+    # line contains "removed" ("X is deprecated and will be removed in 3.0").
+    _FUTURE_REMOVAL_PATTERNS = [
+        re.compile(
+            r"\b(?:will|would|is going to|are going to)\s+be\s+(?:removed|dropped)\b",
+            re.IGNORECASE,
+        ),
+        re.compile(r"\b(?:scheduled|slated|marked)\s+for\s+removal\b", re.IGNORECASE),
+        re.compile(r"\b(?:to be|pending)\s+(?:removed|removal)\b", re.IGNORECASE),
+        re.compile(r"\bremoved in (?:a )?(?:future|later|upcoming|next)\b", re.IGNORECASE),
     ]
     _DEPRECATION_PATTERNS = [
-        re.compile(r"\bdeprecated\b", re.IGNORECASE),
-        re.compile(r"\bwill be removed\b", re.IGNORECASE),
+        re.compile(r"\bdeprecat(?:e|ed|es|ing|ion|ions)\b", re.IGNORECASE),
     ]
+    # Bullets that start like this are fixes or chores, even inside a
+    # "Breaking changes" section, so the section alone does not flag them.
+    _ROUTINE_BULLET = re.compile(
+        r"^(?:fix(?:e[sd])?|bump(?:ed)?|docs?|typo|test(?:s|ed)?|ci|chore)\b", re.IGNORECASE
+    )
+    _BREAKING_SECTION = re.compile(
+        r"^(?:breaking|incompatible|backwards?[- ]incompatible|removed|removals?)\b", re.IGNORECASE
+    )
+    _DEPRECATION_SECTION = re.compile(r"^deprecat", re.IGNORECASE)
     _BULLET_PREFIX = re.compile(r"^(?:[-*]|\d+[.)])\s+")
     _MARKDOWN_HEADING = re.compile(r"^#{1,6}\s+")
     _BOLD_HEADING = re.compile(r"^\*\*[^*].*[^*]\*\*:?\s*$")
@@ -135,17 +160,25 @@ class ChangelogAnalyzer:
 
         Each line is skipped if it is empty, a heading or section label, or
         too short or vague (see _is_actionable_body). Repeated lines (same
-        text ignoring case and spacing) are kept once. A line that matches a
-        deprecation pattern becomes a "deprecation" (medium); otherwise one
-        that matches a breaking pattern becomes a "breaking_change" (high).
-        So a line with both "deprecated" and "removed" counts as a deprecation.
+        text ignoring case and spacing) are kept once. Each remaining line is
+        sorted by _classify: a removal still to come ("will be removed") is a
+        "deprecation" (medium); a breaking signal ("Breaking:", "BREAKING
+        CHANGE", "removed", "incompatible", "dropped support") makes a
+        "breaking_change" (high); a "deprecated" mention is a "deprecation".
+        A bullet with none of these words still counts when it sits under a
+        heading such as "Breaking changes", "Removed" or "Deprecations",
+        unless it reads like a fix or chore.
         """
         findings: List[BreakingChangeFinding] = []
         seen: set[str] = set()
+        section: str | None = None
 
         for raw_line in notes_text.splitlines():
             line = raw_line.strip()
-            if not line or self._is_noise_line(line):
+            if not line:
+                continue
+            if self._is_noise_line(line):
+                section = self._section_category(line)
                 continue
 
             is_bullet = bool(self._BULLET_PREFIX.match(line))
@@ -157,30 +190,53 @@ class ChangelogAnalyzer:
             if normalized in seen:
                 continue
 
-            if self._matches_any(body, self._DEPRECATION_PATTERNS):
-                seen.add(normalized)
-                findings.append(
-                    BreakingChangeFinding(
-                        category="deprecation",
-                        text=body,
-                        severity="medium",
-                        confidence="regex_heuristic",
-                    )
-                )
+            category = self._classify(body)
+            if category is None and is_bullet and section and not self._ROUTINE_BULLET.match(body):
+                category = section
+            if category is None:
                 continue
 
-            if self._matches_any(body, self._BREAKING_PATTERNS):
-                seen.add(normalized)
-                findings.append(
-                    BreakingChangeFinding(
-                        category="breaking_change",
-                        text=body,
-                        severity="high",
-                        confidence="regex_heuristic",
-                    )
+            seen.add(normalized)
+            findings.append(
+                BreakingChangeFinding(
+                    category=category,
+                    text=body,
+                    severity="high" if category == "breaking_change" else "medium",
+                    confidence="regex_heuristic",
                 )
+            )
 
         return findings
+
+    def _classify(self, body: str) -> str | None:
+        """Decide from a line's own words whether it is a "breaking_change", a "deprecation", or neither (None).
+
+        Future removals are checked first, so "deprecated and will be
+        removed" is a deprecation, while "Removed the deprecated X" (the
+        removal already happened) is a breaking change.
+        """
+        if self._matches_any(body, self._FUTURE_REMOVAL_PATTERNS):
+            return "deprecation"
+        if self._matches_any(body, self._BREAKING_PATTERNS):
+            return "breaking_change"
+        if self._matches_any(body, self._DEPRECATION_PATTERNS):
+            return "deprecation"
+        return None
+
+    def _section_category(self, heading_line: str) -> str | None:
+        """Say what kind of section a heading opens: "breaking_change", "deprecation", or None for any other heading.
+
+        Any new heading ends the previous section, so a "### Fixes" heading
+        after "### Breaking changes" turns the section context off again.
+        """
+        text = re.sub(r"^#{1,6}\s+", "", heading_line)
+        text = self._BULLET_PREFIX.sub("", text).strip().strip("*").strip(":").strip()
+        text = re.sub(r"^[^\w]+", "", text)  # leading emoji or symbols, e.g. "💥 Breaking"
+        if self._BREAKING_SECTION.match(text):
+            return "breaking_change"
+        if self._DEPRECATION_SECTION.match(text):
+            return "deprecation"
+        return None
 
     def _is_noise_line(self, line: str) -> bool:
         """Return True for lines to ignore: markdown headings ("## ..."), bold-only lines ("**...**") and bare section titles like "Breaking changes:"."""

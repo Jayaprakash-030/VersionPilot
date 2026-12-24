@@ -32,11 +32,13 @@ class TestMigrationPlanner(unittest.TestCase):
         }
 
         plan = planner.generate_plan(deprecated_findings, breaking_change_analysis)
-        self.assertEqual(plan["total_steps"], 2)
+        self.assertEqual(plan["total_steps"], 3)
         self.assertEqual(plan["effort_level"], "low")
         step_types = [s["type"] for s in plan["steps"]]
-        self.assertIn("deprecated_api_replacement", step_types)
-        self.assertIn("breaking_change_review", step_types)
+        self.assertEqual(
+            step_types,
+            ["deprecated_api_replacement", "breaking_change_review", "deprecation_review"],
+        )
 
         deprecated = next(s for s in plan["steps"] if s["type"] == "deprecated_api_replacement")
         self.assertIn("Use flask_sqlalchemy", deprecated["action"])
@@ -129,6 +131,38 @@ class TestMigrationPlanner(unittest.TestCase):
         plan = planner.generate_plan([], {"findings": findings})
         breaking = [s for s in plan["steps"] if s["type"] == "breaking_change_review"]
         self.assertEqual(len(breaking), 3)
+
+
+    def test_changelog_deprecations_become_steps_after_breaking_changes(self) -> None:
+        planner = MigrationPlanner()
+        findings = [
+            {
+                "category": "deprecation",
+                "text": f"`old_{i}()` is deprecated and will be removed in 3.0",
+                "severity": "medium",
+                "package": "lib",
+                "from_version": "1.0",
+                "to_version": "2.0",
+            }
+            for i in range(4)
+        ] + [
+            {"category": "deprecation", "text": "`parse_obj` is deprecated", "package": "pydantic"},
+            {"category": "deprecation", "text": "`copy()` is deprecated", "package": "pydantic"},
+        ]
+        scanned = [
+            {"package": "pydantic", "symbol": "pydantic.BaseModel.parse_obj", "file_path": "a.py", "line": 3}
+        ]
+
+        plan = planner.generate_plan(scanned, {"findings": findings})
+
+        deprecation_steps = [s for s in plan["steps"] if s["type"] == "deprecation_review"]
+        # Two per package at most, and parse_obj is already covered by the code-scan step.
+        self.assertEqual([s["package"] for s in deprecation_steps], ["lib", "lib", "pydantic"])
+        self.assertIn("copy()", deprecation_steps[-1]["action"])
+        self.assertTrue(all(s["priority"] == 3 for s in deprecation_steps))
+        self.assertEqual(deprecation_steps[0]["version_span"], "1.0→2.0")
+        # Deprecations do not raise the effort level on their own.
+        self.assertEqual(plan["effort_level"], "low")
 
 
 if __name__ == "__main__":
