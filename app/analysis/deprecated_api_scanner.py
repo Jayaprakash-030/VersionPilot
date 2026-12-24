@@ -2,8 +2,11 @@
 
 It works on the AST (abstract syntax tree, Python's parsed view of source
 code), so it reads code structure without running it. Which names count as
-deprecated comes from a rules dict, usually extracted from release notes by
-an LLM (large language model, the AI model) earlier in the agent pipeline.
+deprecated comes from a rules dict. Rules come from two places: an LLM
+(large language model, the AI model) reading the release notes, and
+api_diff.py, which compares the old and new versions' code directly. Each
+rule says which in its "source" ("changelog", "api_diff" or both), and
+each finding carries that source so reports can show it.
 Called from the tool registry (scan_deprecated_apis) and the MCP server
 (Model Context Protocol, a standard way for AI assistants to call tools);
 its findings feed
@@ -20,6 +23,8 @@ import tokenize
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, Dict, Iterable, List
+
+from app.analysis.variable_tracking import MethodUse, TypeInfo, method_uses
 
 # Folders that hold other people's code or build output, not the project's own code.
 SKIPPED_DIR_NAMES = frozenset(
@@ -54,6 +59,14 @@ class DeprecatedAPIFinding:
         replacement: What to use instead, from the rule (may be empty).
         severity: How serious the rule says it is; "medium" when not given.
         note: Any extra explanation from the rule (may be empty).
+        source: Where the rule came from: "changelog" (the release notes),
+            "api_diff" (comparing the two versions' code) or
+            "changelog+api_diff" (both).
+        certainty: "confirmed" when the code clearly uses that API (an
+            imported name, or a variable whose class is known), or
+            "possible" when only the method name matches and the object's
+            class could not be worked out. Possible findings are for a
+            person or an AI to check by reading the code around them.
     """
     package: str
     symbol: str
@@ -62,6 +75,8 @@ class DeprecatedAPIFinding:
     replacement: str
     severity: str
     note: str
+    source: str = "changelog"
+    certainty: str = "confirmed"
 
     def to_dict(self) -> Dict[str, Any]:
         """Turn this finding into a plain dictionary so it can be saved as JSON."""
@@ -78,11 +93,49 @@ class DeprecatedAPIScanner:
 
     The rules dict looks like
     ``{"package": {"deprecated_symbols": {"pkg.old_func": {"replacement": ..., "severity": ..., "note": ...}}}}``.
+    A rule may also hold "source" and "call_checks". A rule with call_checks
+    (an argument change found by api_diff) matches only calls that the
+    change breaks, not every use of the name; see _call_problems. A
+    package's rules may hold "type_info" from api_diff (which functions
+    return which classes), which lets the scan follow variables.
+
+    Methods called on variables are matched too (variable_tracking.py):
+    ``df = pd.read_csv(p); df.append(x)`` matches a rule for
+    pandas.DataFrame.append, as "confirmed". When the variable's class is
+    unknown, a removed method is still flagged, as "possible", if its name
+    is distinctive (see is_distinctive_name) and the file imports that
+    package.
     """
     def __init__(self, rules: Dict[str, Any] | None = None) -> None:
         """Store the rules to check against; with no rules (or an empty dict) nothing is ever flagged."""
         self.rules = rules if rules is not None else {}
         self.skipped_files: List[str] = []
+        self._symbol_index: Dict[str, tuple[str, Dict[str, Any]]] | None = None
+        self._method_index: Dict[str, List[tuple[str, str, Dict[str, Any]]]] = {}
+        self._type_info: TypeInfo | None = None
+
+    def _indexes(self) -> None:
+        """Build the lookups for method matching once: rules by full symbol, method rules by bare name, and type info."""
+        if self._symbol_index is not None:
+            return
+        self._symbol_index = {}
+        for package, package_rules in self.rules.items():
+            for symbol, metadata in (package_rules.get("deprecated_symbols", {}) or {}).items():
+                if not isinstance(metadata, dict):
+                    continue
+                self._symbol_index.setdefault(symbol, (package, metadata))
+                parts = symbol.split(".")
+                # api_diff says whether a removed name belonged to a class; for
+                # release-note rules, a capitalised second-to-last part
+                # (pandas.DataFrame.append) is taken as a class.
+                is_method = metadata.get("method")
+                if is_method is None:
+                    is_method = len(parts) >= 3 and parts[-2][:1].isupper()
+                if is_method and len(parts) >= 3 and not metadata.get("call_checks"):
+                    self._method_index.setdefault(parts[-1], []).append((package, symbol, metadata))
+        self._type_info = TypeInfo(
+            (package_rules or {}).get("type_info") for package_rules in self.rules.values()
+        )
 
     def scan_repository_path(self, repo_path: str) -> List[DeprecatedAPIFinding]:
         """Scan the project's own .py files under a folder, including subfolders, and return all findings.
@@ -194,12 +247,41 @@ class DeprecatedAPIScanner:
             return []
 
         symbol_uses = list(self._extract_symbol_uses(tree))
+        calls: List[_Call] | None = None
         findings: List[DeprecatedAPIFinding] = []
         seen_findings: set[tuple[str, str, int]] = set()
 
         for package, package_rules in self.rules.items():
             deprecated = package_rules.get("deprecated_symbols", {})
             for symbol, metadata in deprecated.items():
+                checks = metadata.get("call_checks")
+                if checks:
+                    if calls is None:
+                        calls = list(self._extract_calls(tree))
+                    for call in calls:
+                        if call.name != symbol:
+                            continue
+                        problems = _call_problems(call, checks)
+                        finding_key = (symbol, file_path, call.line)
+                        if not problems or finding_key in seen_findings:
+                            continue
+                        seen_findings.add(finding_key)
+                        severity = max(
+                            (p[1] for p in problems), key=lambda s: _SEVERITY_RANK.get(s, 0)
+                        )
+                        findings.append(
+                            DeprecatedAPIFinding(
+                                package=package,
+                                symbol=symbol,
+                                file_path=file_path,
+                                line=call.line,
+                                replacement=str(metadata.get("replacement", "")),
+                                severity=severity,
+                                note="; ".join(p[0] for p in problems),
+                                source=str(metadata.get("source", "changelog")),
+                            )
+                        )
+                    continue
                 for used_symbol, line in symbol_uses:
                     if used_symbol == symbol or used_symbol.startswith(symbol + "."):
                         finding_key = (symbol, file_path, line)
@@ -215,10 +297,143 @@ class DeprecatedAPIScanner:
                                 replacement=str(metadata.get("replacement", "")),
                                 severity=str(metadata.get("severity", "medium")),
                                 note=str(metadata.get("note", "")),
+                                source=str(metadata.get("source", "changelog")),
                             )
                         )
 
+        findings.extend(self._method_findings(tree, file_path, seen_findings))
         return findings
+
+    def _method_findings(
+        self, tree: ast.Module, file_path: str, seen: set[tuple[str, str, int]]
+    ) -> List[DeprecatedAPIFinding]:
+        """Match methods and attributes used on variables (``df.append``) against the rules.
+
+        With a known class, the rule for that class's method is used and the
+        finding is "confirmed", unless the variable may hold more than one
+        class and another of them also has that name ("possible"). With an
+        unknown class, only removed methods with a distinctive name are
+        flagged, as "possible", and only when the file imports the package.
+        Argument-change rules are only checked on known classes.
+        """
+        self._indexes()
+        if not self._symbol_index:
+            return []
+        bindings = self._extract_module_bindings(tree)
+        imported_roots = {value.split(".")[0] for value in bindings.values()}
+        info = self._type_info or TypeInfo([])
+        findings: List[DeprecatedAPIFinding] = []
+        for use in method_uses(tree, bindings, info):
+            if use.receiver_is_self:
+                continue
+            if use.types:
+                match = self._typed_match(use, info)
+                if match is None:
+                    continue
+                package, symbol, metadata, certain = match
+                note = str(metadata.get("note", ""))
+                severity = str(metadata.get("severity", "medium"))
+                checks = metadata.get("call_checks")
+                if checks:
+                    if not use.is_call:
+                        continue
+                    problems = _call_problems(
+                        _Call(symbol, use.line, use.positional, use.keywords, use.unpacked), checks
+                    )
+                    if not problems:
+                        continue
+                    note = "; ".join(p[0] for p in problems)
+                    severity = max((p[1] for p in problems), key=lambda s: _SEVERITY_RANK.get(s, 0))
+                certainty = "confirmed" if certain else "possible"
+            else:
+                if not is_distinctive_name(use.name):
+                    continue
+                candidates = sorted(
+                    (c for c in self._method_index.get(use.name, []) if c[1].split(".")[0] in imported_roots),
+                    key=lambda c: (c[1].count("."), c[1]),
+                )
+                if not candidates:
+                    continue
+                package, symbol, metadata = candidates[0]
+                note = str(metadata.get("note", ""))
+                others = sorted({c[1] for c in candidates[1:]} - {symbol})
+                if others:
+                    note += f"; the same name was also removed from {', '.join(others[:3])}"
+                severity = str(metadata.get("severity", "medium"))
+                certainty = "possible"
+            key = (symbol, file_path, use.line)
+            if key in seen:
+                continue
+            seen.add(key)
+            if certainty == "possible":
+                note = (note + "; " if note else "") + (
+                    "matched by method name only: the object's class could not be worked out, "
+                    "so check the code around this line"
+                )
+            findings.append(
+                DeprecatedAPIFinding(
+                    package=package,
+                    symbol=symbol,
+                    file_path=file_path,
+                    line=use.line,
+                    replacement=str(metadata.get("replacement", "")),
+                    severity=severity,
+                    note=note,
+                    source=str(metadata.get("source", "changelog")),
+                    certainty=certainty,
+                )
+            )
+        return findings
+
+    def _typed_match(
+        self, use: MethodUse, info: TypeInfo
+    ) -> tuple[str, str, Dict[str, Any], bool] | None:
+        """Find the rule for ``<class>.<name>`` among the classes a variable may hold, and say whether it is certain."""
+        assert self._symbol_index is not None
+        for cls in sorted(use.types or ()):
+            for path in info.paths(cls):
+                found = self._symbol_index.get(f"{path}.{use.name}")
+                if found is None:
+                    continue
+                package, metadata = found
+                certain = use.certain or all(
+                    info.has_member(other, use.name) is False for other in use.types if other != cls
+                )
+                return package, f"{path}.{use.name}", metadata, certain
+        return None
+
+    def _extract_calls(self, tree: ast.AST) -> Iterable["_Call"]:
+        """List every call whose function is an imported name, written with the real module name.
+
+        ``from pkg import f; f(1, x=2)`` and ``import pkg; pkg.f(1, x=2)``
+        both give a _Call named "pkg.f" with one positional argument and the
+        keyword "x". Calls on local variables (``df.append(...)``) are
+        skipped, as in _extract_symbol_uses.
+        """
+        bindings = self._extract_module_bindings(tree)
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call):
+                continue
+            func = node.func
+            if isinstance(func, ast.Name):
+                name = bindings.get(func.id)
+            elif isinstance(func, ast.Attribute):
+                full = self._attribute_to_str(func)
+                name = None
+                if full:
+                    root, separator, remainder = full.partition(".")
+                    if root in bindings:
+                        name = f"{bindings[root]}{separator}{remainder}"
+            else:
+                name = None
+            if not name:
+                continue
+            positional = sum(1 for arg in node.args if not isinstance(arg, ast.Starred))
+            keywords = frozenset(kw.arg for kw in node.keywords if kw.arg)
+            unpacked = any(isinstance(arg, ast.Starred) for arg in node.args) or any(
+                kw.arg is None for kw in node.keywords
+            )
+            yield _Call(name, node.lineno, positional, keywords, unpacked)
 
     def _extract_symbol_uses(self, tree: ast.AST) -> Iterable[tuple[str, int]]:
         """List every dotted name the code uses, with its line number, written with the real module name.
@@ -294,3 +509,114 @@ class DeprecatedAPIScanner:
             return None
 
         return ".".join(reversed(parts))
+
+
+_SEVERITY_RANK = {"high": 3, "medium": 2, "low": 1}
+
+
+@dataclass(frozen=True)
+class _Call:
+    """One call to an imported function: its full name, line, how many arguments were passed by position, and which by name."""
+    name: str
+    line: int
+    positional: int
+    keywords: frozenset
+    unpacked: bool  # *args or **kwargs used, so the arguments cannot all be seen
+
+
+def _call_problems(call: _Call, checks: Iterable[Dict[str, Any]]) -> List[tuple[str, str]]:
+    """Say which of a rule's argument changes break this call, as (reason, severity) pairs.
+
+    Each check comes from api_diff and names one argument, its old position
+    when it could be passed by position, and what changed:
+    - removed: breaks when the call passes the argument by name or fills
+      its old position.
+    - moved / keyword_only_now: breaks when the call fills the old position.
+    - positional_only_now: breaks when the call passes it by name.
+    - now_required: breaks when the call does not pass it at all.
+    - default_changed: the call relies on the old default when it does not
+      pass the argument; flagged as low severity.
+    - anything else: flagged on every call.
+    A call that uses *args or **kwargs is flagged for any check it might
+    hit, with a reason saying it could not be checked fully.
+    """
+    problems: List[tuple[str, str]] = []
+    for check in checks:
+        kind = str(check.get("check", ""))
+        param = str(check.get("param", ""))
+        position = check.get("position")
+        severity = str(check.get("severity", "high"))
+        by_name = param in call.keywords
+        by_position = isinstance(position, int) and call.positional > position
+        passed = by_name or by_position
+        if kind == "removed":
+            if passed:
+                problems.append((f"passes '{param}', which was removed", severity))
+            elif call.unpacked:
+                problems.append((f"may pass '{param}' (removed) through *args or **kwargs", severity))
+        elif kind == "moved":
+            if by_position:
+                problems.append((f"passes '{param}' by position, and its position changed", severity))
+        elif kind == "keyword_only_now":
+            if by_position:
+                problems.append((f"passes '{param}' by position, but it must now be passed by name", severity))
+        elif kind == "positional_only_now":
+            if by_name:
+                problems.append((f"passes '{param}' by name, but it can no longer be", severity))
+        elif kind == "now_required":
+            new_position = check.get("new_position")
+            filled = by_name or (isinstance(new_position, int) and call.positional > new_position)
+            if not filled and not call.unpacked:
+                problems.append((f"does not pass '{param}', which is now required", severity))
+        elif kind == "default_changed":
+            if not passed and not call.unpacked:
+                problems.append(
+                    (
+                        f"relies on the default of '{param}', which changed from "
+                        f"{check.get('old_default')} to {check.get('new_default')}",
+                        severity,
+                    )
+                )
+        else:
+            problems.append((f"the way '{param}' is passed changed", severity))
+    return problems
+
+
+# Method names too common to match on name alone: anything a built-in type
+# has (list.append, dict.get, str.split, ...), plus names many libraries use
+# for their own methods. A removed method with one of these names is only
+# flagged when the object's class is known.
+_BUILTIN_NAMES = frozenset(
+    name
+    for kind in (object, type, list, dict, set, frozenset, tuple, str, bytes, bytearray, int, float, complex, bool)
+    for name in dir(kind)
+)
+COMMON_METHOD_NAMES = _BUILTIN_NAMES | frozenset(
+    {
+        "add", "apply", "build", "call", "close", "columns", "compile", "connect", "create",
+        "data", "delete", "describe", "dtype", "dump", "dumps", "execute", "fetch", "filter",
+        "find", "fit", "flush", "group", "handle", "head", "info", "insert", "items", "iter",
+        "join", "load", "loads", "map", "match", "max", "mean", "merge", "min", "name", "next",
+        "open", "parse", "plot", "predict", "process", "query", "read", "reduce", "remove",
+        "render", "replace", "reset", "run", "sample", "save", "search", "send", "set", "shape",
+        "show", "size", "start", "stop", "sum", "tail", "to_dict", "to_list", "tolist",
+        "transform", "type", "update", "validate", "value", "values", "write",
+    }
+)
+MIN_DISTINCTIVE_LENGTH = 6
+
+
+def is_distinctive_name(name: str) -> bool:
+    """True when a method name is rare enough to flag on its name alone.
+
+    The rule: at least MIN_DISTINCTIVE_LENGTH (6) characters, not private
+    or special (no leading underscore), and not in COMMON_METHOD_NAMES
+    (every name a built-in type has, plus common library method names).
+    "iteritems" and "swapaxes" are distinctive; "append", "get" and
+    "copy" are not.
+    """
+    return (
+        len(name) >= MIN_DISTINCTIVE_LENGTH
+        and not name.startswith("_")
+        and name not in COMMON_METHOD_NAMES
+    )

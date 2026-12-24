@@ -40,7 +40,8 @@ def parse_args() -> argparse.Namespace:
     The arguments are: the target (a GitHub link or a local folder, default
     the current folder), ``--mode`` (basic or agent), ``--config`` (scoring
     config file), ``--repo-path`` (a local copy for code scans in agent
-    mode), ``--output``, ``--force``, ``--json`` and ``--debug``.
+    mode), ``--output``, ``--force``, ``--json``, ``--api-diff`` and
+    ``--debug``.
 
     Returns:
         The parsed arguments; the target is stored as ``repo_url``.
@@ -91,6 +92,14 @@ def parse_args() -> argparse.Namespace:
         help="Print report JSON to stdout",
     )
     parser.add_argument(
+        "--api-diff",
+        action="store_true",
+        help=(
+            "Local folders only: compare each outdated package's current and latest "
+            "code (no AI key needed) and list the lines that would break"
+        ),
+    )
+    parser.add_argument(
         "--debug",
         action="store_true",
         help="Print full tracebacks to stderr on agent mode failure",
@@ -127,7 +136,10 @@ def resolve_output_path(run_id: str, output_arg: str, mode: str = "basic") -> Pa
 def run_local(args: argparse.Namespace) -> int:
     """Check a local project folder, save the report and print a short summary.
 
-    Only basic mode works here; agent mode prints a message and stops. If
+    Only basic mode works here; agent mode prints a message and stops. With
+    ``--api-diff`` the report also has an "api_diff" section: for each
+    outdated package, what changed between its current and latest code,
+    and the lines in the folder that break because of it. If
     the default config path does not exist (for example when run inside
     another project), the config bundled with VersionPilot is used. Unlike
     GitHub runs, a local run always recomputes and overwrites its report.
@@ -155,7 +167,11 @@ def run_local(args: argparse.Namespace) -> int:
     if args.config == DEFAULT_CONFIG_ARG and not Path(args.config).exists():
         config_path = None
     try:
-        payload = analyze_local_project(args.repo_url, config_path=config_path)
+        payload = analyze_local_project(
+            args.repo_url,
+            config_path=config_path,
+            compare_apis=bool(getattr(args, "api_diff", False)),
+        )
     except DependencyParserError as exc:
         print(f"[VersionPilot] {exc}", file=sys.stderr)
         return 1
@@ -178,10 +194,34 @@ def run_local(args: argparse.Namespace) -> int:
         )
         for dep in outdated:
             print(f"  {dep['name']} {dep['version']} -> {dep['latest_version']}")
+        if "api_diff" in payload:
+            _print_api_diff(payload["api_diff"])
         print(f"Health Score: {payload['health_score']}")
         print(f"Risk Level: {payload['risk_level']}")
         print(f"Saved report: {output_path}")
     return 0
+
+
+def _print_api_diff(section: dict) -> None:
+    """Print the --api-diff part of a local report: each package's comparison and the lines that break."""
+    for item in section.get("packages", []):
+        detail = f"{item.get('change_count', 0)} API change(s)" if item.get("status") in ("ok", "partial") else ""
+        reason = f" ({item['reason']})" if item.get("reason") else ""
+        print(f"API comparison {item['package']}: {item.get('status')} {detail}{reason}".rstrip())
+    findings = section.get("findings", [])
+    confirmed = [f for f in findings if f.get("certainty") != "possible"]
+    possible = [f for f in findings if f.get("certainty") == "possible"]
+    for title, group in (
+        ("Lines that break (from the API comparison)", confirmed),
+        ("Possible breaks to check (method name matches, object type unknown)", possible),
+    ):
+        if not group and group is possible:
+            continue
+        print(f"{title}: {len(group)}")
+        for finding in group[:20]:
+            print(f"  {finding['file_path']}:{finding['line']} {finding['symbol']}: {finding['note']}")
+        if len(group) > 20:
+            print(f"  ... and {len(group) - 20} more in the saved report")
 
 
 def build_cache_key(args: argparse.Namespace) -> str:

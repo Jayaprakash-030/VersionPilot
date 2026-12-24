@@ -17,6 +17,8 @@ KNOWN_FINGERPRINTS = {
     "1.0": "eb60b21cc2483039",
     "1.1": "d3d61dd71be6a7b5",
     "1.2": "c514dcbb47e1cb35",
+    "1.3": "98dd4ed4d3f6ef7e",
+    "1.4": "6af2220014b6cefb",
 }
 
 

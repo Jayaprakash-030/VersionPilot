@@ -329,6 +329,42 @@ def _incomplete_rules_extraction(state: VersionPilotState) -> list[dict]:
     return incomplete
 
 
+def _api_diff_status(state: VersionPilotState) -> list[dict]:
+    """List each package's old-vs-new API comparison from the provenance records (newest record per package wins).
+
+    Returns:
+        A list of {"package", "status", "from_version", "to_version",
+        "change_count", "reason"} dicts in the order the packages were checked.
+    """
+    latest: dict[str, dict] = {}
+    for entry in state.get("provenance") or []:
+        source = str(entry.get("source") or "")
+        if source.startswith("api_diff:"):
+            latest[source.split(":", 1)[1]] = entry
+    return [
+        {
+            "package": package,
+            "status": entry.get("status"),
+            "from_version": entry.get("from_version"),
+            "to_version": entry.get("to_version"),
+            "change_count": entry.get("change_count", 0),
+            "reason": entry.get("reason", ""),
+        }
+        for package, entry in latest.items()
+    ]
+
+
+def _api_diff_notice(state: VersionPilotState) -> str:
+    """Return a summary sentence naming packages whose old-vs-new API comparison was incomplete or failed, or ""."""
+    gaps = [item["package"] for item in _api_diff_status(state) if item["status"] in ("partial", "error")]
+    if not gaps:
+        return ""
+    return (
+        f" The comparison of old and new code was incomplete for {', '.join(gaps)},"
+        " so API changes there may be missed."
+    )
+
+
 def _rules_gap_notice(state: VersionPilotState) -> str:
     """Return a summary sentence naming the packages whose deprecated-API names may be missing, or ""."""
     packages = [item["package"] for item in _incomplete_rules_extraction(state)]
@@ -340,6 +376,15 @@ def _rules_gap_notice(state: VersionPilotState) -> str:
     )
 
 
+def _findings_by_source(deprecated_findings: list[dict]) -> dict[str, int]:
+    """Count the code-scan findings by where their rule came from ("changelog", "api_diff", "changelog+api_diff")."""
+    counts: dict[str, int] = {}
+    for finding in deprecated_findings:
+        source = str(finding.get("source") or "changelog")
+        counts[source] = counts.get(source, 0) + 1
+    return counts
+
+
 def _deduped_key_findings(deprecated_findings: list[dict]) -> list[dict]:
     """Merge repeated deprecated-API hits into one key finding per package and symbol.
 
@@ -349,9 +394,12 @@ def _deduped_key_findings(deprecated_findings: list[dict]) -> list[dict]:
     severity, counts the rest, and keeps the order in which each group first
     appeared.
 
+    Each finding also says where its rule came from ("source"): the release
+    notes ("changelog"), the old-vs-new API comparison ("api_diff") or both.
+
     Returns:
         A list of report findings, each with "finding" (text), "evidence"
-        (package and count) and "severity".
+        (package, count and source), "severity" and "source".
     """
     groups: dict[tuple[str, str], dict] = {}
     order: list[tuple[str, str]] = []
@@ -366,6 +414,9 @@ def _deduped_key_findings(deprecated_findings: list[dict]) -> list[dict]:
                 "package": package,
                 "symbol": symbol,
                 "severity": finding.get("severity", "medium"),
+                "source": str(finding.get("source") or "changelog"),
+                "certainty": str(finding.get("certainty") or "confirmed"),
+                "note": str(finding.get("note") or ""),
                 "count": 0,
                 "sample": f"{file_path}:{line}",
             }
@@ -376,20 +427,31 @@ def _deduped_key_findings(deprecated_findings: list[dict]) -> list[dict]:
     for key in order:
         group = groups[key]
         count = group["count"]
+        if group["source"] == "api_diff":
+            label = "API changed in the new version"
+            if group["certainty"] == "possible":
+                label = "Possible use of an API changed in the new version"
+        else:
+            label = "Possible deprecated API usage" if group["certainty"] == "possible" else "Deprecated API usage"
         if count == 1:
-            finding_text = (
-                f"Deprecated API usage: {group['symbol']} at {group['sample']}"
-            )
+            finding_text = f"{label}: {group['symbol']} at {group['sample']}"
         else:
             finding_text = (
-                f"Deprecated API usage: {group['symbol']} "
+                f"{label}: {group['symbol']} "
                 f"({count} occurrences; e.g. {group['sample']})"
             )
+        if (group["source"] == "api_diff" or group["certainty"] == "possible") and group["note"]:
+            finding_text += f" ({group['note']})"
         findings.append(
             {
                 "finding": finding_text,
-                "evidence": f"package={group['package']}, occurrences={count}",
+                "evidence": (
+                    f"package={group['package']}, occurrences={count}, "
+                    f"source={group['source']}"
+                ),
                 "severity": group["severity"],
+                "source": group["source"],
+                "certainty": group["certainty"],
             }
         )
     return findings
@@ -475,9 +537,12 @@ def _facts_sentence(state: VersionPilotState, published_risk: str, counts: dict)
         vuln_text = "Vulnerabilities: not checked (lookup failed)."
     failed_steps = state.get("failed_steps") or []
     failed_text = f" Failed steps: {', '.join(failed_steps)}." if failed_steps else ""
+    possible_text = (
+        f" plus {counts['possible']} possible one(s) to check" if counts.get("possible") else ""
+    )
     return (
         f"Health score: {score_text} ({published_risk} risk). {vuln_text} "
-        f"{counts['findings']} deprecated API finding(s), "
+        f"{counts['findings']} deprecated API finding(s){possible_text}, "
         f"{counts['recommendations']} verified migration recommendation(s), "
         f"{counts['hints']} upstream review hint(s). "
         f"Data completeness: {state.get('data_completeness', 0.0):.0%}."
@@ -511,15 +576,19 @@ def _template_report(state: VersionPilotState, effective_risk: str | None = None
     published_risk = effective_risk or state.get("risk_level", "unknown")
     migration_plan = state.get("migration_plan") or {}
     steps = migration_plan.get("steps", [])
-    deprecated_findings = state.get("deprecated_findings") or []
+    all_findings = state.get("deprecated_findings") or []
+    deprecated_findings = [f for f in all_findings if f.get("certainty") != "possible"]
+    possible = [f for f in all_findings if f.get("certainty") == "possible"]
     failed_steps = state.get("failed_steps") or []
 
     key_findings = _deduped_key_findings(deprecated_findings)
+    possible_findings = _deduped_key_findings(possible)
     migration_recommendations, upstream_breaking_change_hints = _split_migration_outputs(
         steps
     )
     counts = {
         "findings": len(deprecated_findings),
+        "possible": len(possible),
         "recommendations": len(migration_recommendations),
         "hints": len(upstream_breaking_change_hints),
     }
@@ -528,13 +597,14 @@ def _template_report(state: VersionPilotState, effective_risk: str | None = None
         "mode": "agent",
         "summary": (
             f"{_facts_sentence(state, published_risk, counts)}"
-            f"{_rules_source_notice(state)}{_rules_gap_notice(state)}"
+            f"{_rules_source_notice(state)}{_rules_gap_notice(state)}{_api_diff_notice(state)}"
         ),
         "health_score": _published_health_score(state),
         "risk_level": published_risk,
         "security": _security_section(state),
         "breakdown": dict(state.get("breakdown") or {}),
         "key_findings": key_findings,
+        "possible_findings": possible_findings,
         "migration_recommendations": migration_recommendations,
         "upstream_breaking_change_hints": upstream_breaking_change_hints,
         "data_quality": {
@@ -546,14 +616,19 @@ def _template_report(state: VersionPilotState, effective_risk: str | None = None
             "migration_analysis_failed_steps": state.get("migration_analysis_failed_steps") or [],
             "deprecated_api_rules_source": _deprecated_api_rules_source(state),
             "rules_extraction_incomplete": _incomplete_rules_extraction(state),
+            "api_diff": _api_diff_status(state),
+            "findings_by_source": _findings_by_source(all_findings),
+            "findings_by_certainty": {"confirmed": len(deprecated_findings), "possible": len(possible)},
         },
     }
 
 
 def _template_counts(deterministic: dict, state: VersionPilotState) -> dict:
     """Return the finding and step counts the facts sentence needs, taken from the template report."""
+    findings = state.get("deprecated_findings") or []
     return {
-        "findings": len(state.get("deprecated_findings") or []),
+        "findings": sum(1 for f in findings if f.get("certainty") != "possible"),
+        "possible": sum(1 for f in findings if f.get("certainty") == "possible"),
         "recommendations": len(deterministic["migration_recommendations"]),
         "hints": len(deterministic["upstream_breaking_change_hints"]),
     }
@@ -671,13 +746,14 @@ def report_node(state: VersionPilotState) -> dict:
     final_report["security"] = deterministic["security"]
     final_report["breakdown"] = deterministic["breakdown"]
     final_report["data_quality"] = deterministic["data_quality"]
+    final_report["possible_findings"] = deterministic["possible_findings"]
     final_report["critic"] = {
         "passed": critic_passed,
         "feedback": state.get("critic_feedback", ""),
         "retry_count": state.get("retry_count", 0),
     }
     if "summary" in accepted:
-        for notice in (_rules_source_notice(state), _rules_gap_notice(state)):
+        for notice in (_rules_source_notice(state), _rules_gap_notice(state), _api_diff_notice(state)):
             if notice and notice.strip() not in final_report["summary"]:
                 final_report["summary"] += notice
 

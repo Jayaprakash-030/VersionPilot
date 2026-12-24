@@ -174,12 +174,15 @@ class MigrationPlanner:
 
         Each step lists how many distinct places use the name, up to 3 sample
         locations ("file:line"), and keeps the file and line of the first one.
-        Steps come out in the order their first finding appeared.
+        Steps come out in the order their first finding appeared. Findings
+        marked "possible" (matched by method name only) get no step.
         """
         groups: dict[tuple[str, str, str], dict[str, Any]] = {}
         order: list[tuple[str, str, str]] = []
 
         for finding in deprecated_findings:
+            if finding.get("certainty") == "possible":
+                continue  # matched by method name only; the report lists these for checking
             package = str(finding.get("package") or "unknown")
             symbol = str(finding.get("symbol") or "unknown")
             replacement = finding.get("replacement")
@@ -200,6 +203,7 @@ class MigrationPlanner:
                     "symbol": symbol,
                     "replacement": replacement_text,
                     "severity": finding.get("severity", "medium"),
+                    "source": str(finding.get("source") or "changelog"),
                     "locations": [],
                     "file_path": file_path,
                     "line": line_num,
@@ -231,6 +235,7 @@ class MigrationPlanner:
                     "action": action,
                     "severity": group["severity"],
                     "confidence": "ast_scan",
+                    "source": group["source"],
                     "occurrence_count": occurrence_count,
                     "sample_locations": group["locations"][: self._MAX_SAMPLE_LOCATIONS],
                 }

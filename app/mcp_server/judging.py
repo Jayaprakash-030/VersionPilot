@@ -220,9 +220,12 @@ def evidence_note_lines(evidence: dict[str, Any]) -> list[str]:
 
     These are the lines a judge may cite in release_note_line: the
     breaking-change and deprecation lines, each line of the notes excerpt,
-    and the note lines attached to flagged usage sites.
+    the note lines attached to flagged usage sites, and the API changes
+    found by comparing the old and new code (evidence.api_changes), which a
+    judge cites when it confirms a possible breakage.
     """
     lines: list[str] = []
+    lines += [str(x) for x in evidence.get("api_changes") or []]
     lines += [str(x) for x in evidence.get("breaking_changes") or []]
     lines += [str(x) for x in evidence.get("deprecations") or []]
     lines += str(evidence.get("release_notes_excerpt") or "").splitlines()
@@ -256,6 +259,9 @@ def check_upgrade_sampling_request(result: dict[str, Any]) -> tuple[str, str] | 
             "",
             "Release notes excerpt:",
             str(evidence.get("release_notes_excerpt") or "(none found)")[:MAX_PROMPT_NOTES_CHARS],
+            "",
+            "API changes found by comparing the old and new versions' code:",
+            *[f"- {line}" for line in evidence.get("api_changes") or ["(none found)"]],
         ]
     )
     parts = [
@@ -269,6 +275,8 @@ def check_upgrade_sampling_request(result: dict[str, Any]) -> tuple[str, str] | 
     size = sum(len(p) + 1 for p in parts)
     for site in sites[:MAX_PROMPT_SITES]:
         header = f"{site['file']}:{site['line']} uses {', '.join(site.get('symbols', []))}"
+        if site.get("possible_api_change"):
+            header += " (possible match by method name only: confirm from the code whether the object is of that class)"
         block = prompts.untrusted_block("project code", site.get("context") or site.get("code") or "")
         if size + len(header) + len(block) + 2 > MAX_PROMPT_CHARS:
             parts.append("(more usage sites left out to keep this question short)")
