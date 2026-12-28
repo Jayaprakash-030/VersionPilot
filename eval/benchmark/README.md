@@ -124,7 +124,7 @@ python3 eval/benchmark/run_benchmark.py --mode no_key && python3 eval/benchmark/
 | `llm_rules` | The no-AI findings plus the rules VersionPilot's AI reads from the release notes | An AI key and `GITHUB_TOKEN` |
 | `plain_ai` | The baseline to beat: a plain AI model reads the project's files that import the package and says which lines break. No VersionPilot | An AI key |
 
-The key comes from the environment: `VERSIONPILOT_LLM_API_KEY` with `VERSIONPILOT_LLM_PROVIDER` (`openai` or `anthropic`), or `OPENAI_API_KEY` / `ANTHROPIC_API_KEY`. `VERSIONPILOT_LLM_MODEL` picks the model. Use the same model for both modes, or the comparison says more about the models than about VersionPilot.
+The key comes from the environment: `VERSIONPILOT_LLM_API_KEY` with `VERSIONPILOT_LLM_PROVIDER` (`openai`, `anthropic` or `gemini`), or `OPENAI_API_KEY` / `ANTHROPIC_API_KEY` / `GEMINI_API_KEY`. `VERSIONPILOT_LLM_MODEL` picks the model. The first line of a run shows the provider and model. Use the same model for both modes, or the comparison says more about the models than about VersionPilot.
 
 These runs cost money, so they are built to be stopped and continued:
 
@@ -136,6 +136,15 @@ These runs cost money, so they are built to be stopped and continued:
 - Each row records the model, the tokens and an estimated cost. The prices are a small table in `versionpilot/agents/llm_client.py`; for a model that isn't in it the cost shows as unknown, unless you set `VERSIONPILOT_LLM_INPUT_USD_PER_1M` and `VERSIONPILOT_LLM_OUTPUT_USD_PER_1M`.
 
 `plain_ai` is by far the larger run: about 700 questions holding 35 million characters of code. `llm_rules` sends at most 8 questions of 6,500 characters per case.
+
+To run on Gemini, even with another provider's key on the machine or in `.env`:
+
+```
+export VERSIONPILOT_LLM_PROVIDER=gemini
+export VERSIONPILOT_LLM_MODEL=gemini-3.5-flash-lite
+read -rs VERSIONPILOT_LLM_API_KEY && export VERSIONPILOT_LLM_API_KEY   # paste the key, press Enter
+python3 eval/benchmark/run_benchmark.py --mode llm_rules --cases dataset-sqlalchemy2
+```
 
 ## Scoring
 

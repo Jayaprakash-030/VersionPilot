@@ -89,6 +89,16 @@ def test_ai_modes_record_findings_model_tokens_and_cost(bench, capsys, mode, rep
     assert "3,000 input + 300 output tokens, about $" in capsys.readouterr().out
 
 
+def test_gemini_run_is_named_first_even_with_an_openai_key_around(bench, monkeypatch, capsys):
+    monkeypatch.setenv("VERSIONPILOT_LLM_PROVIDER", "gemini")
+    monkeypatch.setenv("VERSIONPILOT_LLM_API_KEY", "not-a-real-key")
+    assert bench.run("llm_rules") == 0
+    assert capsys.readouterr().out.splitlines()[0] == "AI: gemini, gemini-3.5-flash-lite"
+    row = bench.rows()["one"]
+    assert (row["provider"], row["model"]) == ("gemini", "gemini-3.5-flash-lite")
+    assert row["ai_usage"]["estimated_cost_usd"] == pytest.approx(0.00055)
+
+
 def test_unknown_price_is_not_shown_as_free(bench, monkeypatch, capsys):
     monkeypatch.setenv("VERSIONPILOT_LLM_MODEL", "some-new-model")
     bench.run("llm_rules")
@@ -186,13 +196,14 @@ def test_missing_key_or_token_stops_before_any_case(bench, monkeypatch):
     assert not bench.output.exists()
 
 
-def test_bad_key_stops_before_any_case(bench, monkeypatch):
+def test_bad_key_stops_before_any_case(bench, monkeypatch, capsys):
     def refuse(self, *a, **k):
         raise RuntimeError("OpenAI call failed after 3 attempts: 401")
 
     monkeypatch.setattr(runner.LLMClient, "call", refuse)
     with pytest.raises(SystemExit, match="401"):
         bench.run("plain_ai")
+    assert capsys.readouterr().out == "AI: openai, gpt-5.4-nano\n"
 
 
 def test_cut_off_plain_ai_answer_keeps_what_was_complete(bench):
