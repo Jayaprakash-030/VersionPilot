@@ -22,8 +22,8 @@ The current approved baseline is recorded in
 | Status | `approved` |
 | Promoted at | `2026-06-28` |
 | Scoring config | `config/scoring_v1.yaml` |
-| LLM provider | OpenAI or Anthropic (`VERSIONPILOT_LLM_PROVIDER`); optional |
-| Default model | `gpt-5.4-nano` (OpenAI), `claude-haiku-5-5` (Anthropic) |
+| LLM provider | OpenAI, Anthropic or Gemini (`VERSIONPILOT_LLM_PROVIDER`); optional |
+| Default model | `gpt-5.4-nano` (OpenAI), `claude-haiku-5-5` (Anthropic), `gemini-3.5-flash-lite` (Gemini) |
 | Evaluation report | `eval/EVAL_REPORT.md` |
 
 Promotion is checked with:
@@ -94,7 +94,7 @@ These parts are expected to be reproducible for the same input data and config:
 
 ### LLM Components
 
-These parts use the configured model (OpenAI or Anthropic) when a key is set,
+These parts use the configured model (OpenAI, Anthropic or Gemini) when a key is set,
 and fall back to fixed rules or templates when it isn't:
 
 - rules extractor: converts release notes into structured deprecation rules

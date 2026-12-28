@@ -1,6 +1,6 @@
 """Use an LLM to pull deprecated and removed APIs out of a package's release notes.
 
-LLM means large language model, here OpenAI's or Anthropic's, reached
+LLM means large language model, here OpenAI's, Anthropic's or Google's, reached
 through versionpilot/agents/llm_client.py. RulesExtractor turns free-text notes into "rules"
 (old symbol, replacement, severity, note) that DeprecatedAPIScanner then looks
 for in the code. Used by the evidence agent node and the MCP check_upgrade tool.

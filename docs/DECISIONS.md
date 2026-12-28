@@ -92,8 +92,8 @@ The main choices behind VersionPilot: what was decided, why, and what it rules o
 - **Rules out:** prompt text in other modules.
 
 ### Any provider, one client
-- **Decision:** `LLMClient` works with OpenAI or Anthropic, chosen by environment variables.
-- **Why:** people should be able to use the key they have. Anthropic is called over plain HTTP so it needs no extra package.
+- **Decision:** `LLMClient` works with OpenAI, Anthropic or Gemini, chosen by environment variables.
+- **Why:** people should be able to use the key they have. Anthropic and Gemini are called over plain HTTP so they need no extra package. Gemini's default is `gemini-3.5-flash-lite`: Google recommends it for pulling data out of text, it is cheap, and no shutdown date is announced for it.
 - **Rules out:** calling a provider's SDK anywhere else.
 
 ## Results and measurement

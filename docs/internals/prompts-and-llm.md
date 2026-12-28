@@ -23,14 +23,20 @@ Every prompt is in one file, and every call that uses VersionPilot's own key goe
 
 `LLMClient.is_available()` is asked first, everywhere. Then `LLMClient().call(system_prompt, user_prompt, max_tokens)` returns the reply as text.
 
-1. **Provider:** `VERSIONPILOT_LLM_PROVIDER` when set. Otherwise OpenAI if `OPENAI_API_KEY` is set, then Anthropic if `ANTHROPIC_API_KEY` is.
+1. **Provider:** `VERSIONPILOT_LLM_PROVIDER` when set. Otherwise the first of `OPENAI_API_KEY`, `ANTHROPIC_API_KEY` and `GEMINI_API_KEY` that is set.
 2. **Key:** `VERSIONPILOT_LLM_API_KEY`, then the provider's own variable.
 3. **Model:** `VERSIONPILOT_LLM_MODEL`, then `OPENAI_MODEL` (OpenAI only), then the default in `DEFAULT_MODELS`.
-4. **Call:** OpenAI through its package (Responses API), Anthropic over plain HTTP with a 60-second limit, so it needs no extra package.
-5. **Retry:** 3 tries, waiting 1 then 2 seconds. Then it raises `RuntimeError`, and each caller uses its fallback.
+4. **Call:** OpenAI through its package (Responses API), Anthropic and Gemini over plain HTTP with a 60-second limit, so they need no extra package.
+5. **Retry:** 3 tries, waiting 1 then 2 seconds. For Gemini it waits longer when Google asks for it (up to `MAX_RETRY_WAIT`), and stops at once on an error that won't pass: a wrong key, no credit left, or a used-up daily limit. Then it raises `RuntimeError`, and each caller uses its fallback.
 6. **Count:** tokens and estimated cost are added up per client. `merge_llm_usage` adds them to the run's `telemetry`; call it once per client, after its last call, or tokens are counted twice.
 
-Only the default OpenAI model has a built-in price. For others, set `VERSIONPILOT_LLM_INPUT_USD_PER_1M` and `VERSIONPILOT_LLM_OUTPUT_USD_PER_1M`, or the cost shows as 0.
+Only the default OpenAI and Gemini models have a built-in price. For others, set `VERSIONPILOT_LLM_INPUT_USD_PER_1M` and `VERSIONPILOT_LLM_OUTPUT_USD_PER_1M`, or the cost shows as 0.
+
+For Gemini:
+
+- Thinking tokens are billed as output, so they are counted as output. They also use up `max_tokens`, so a model that thinks a lot can return an empty answer to a step with a small limit. The default model thinks very little.
+- A prompt or answer that Google blocks comes back as empty text, which callers treat as an unreadable answer.
+- `store` is sent as `false`, because new paid projects otherwise keep a copy of every request.
 
 Calls are marked with `@traceable`, so they show up in LangSmith when tracing is set up in the environment.
 
@@ -58,6 +64,6 @@ A changed rules-extractor prompt should be run through its [evaluation](evaluati
 
 ## Adding a provider
 
-Add it to `SUPPORTED_PROVIDERS`, `_PROVIDER_NAMES`, `_PROVIDER_KEY_VARS` and `DEFAULT_MODELS`. Write a `_call_<provider>` method that returns the text and the two token counts, and pick it in `call`. `configured_provider` finds only OpenAI and Anthropic keys by themselves, so add the new key there too. Add its variables to [USAGE.md](../USAGE.md#keys).
+Add it to `SUPPORTED_PROVIDERS`, `_PROVIDER_NAMES`, `_PROVIDER_KEY_VARS` and `DEFAULT_MODELS`. Write a `_call_<provider>` method that returns the text and the two token counts, and pick it in `call`. Raise `ProviderRefusedError` for errors that shouldn't be retried. When several keys are set, the order in `SUPPORTED_PROVIDERS` decides. Add the key to `KEY_VARS` in `eval/benchmark/run_benchmark.py`, so the no-AI mode clears it. Add its variables to [USAGE.md](../USAGE.md#keys).
 
 **Tests:** `test_llm_client.py`, `test_prompts.py`, `test_telemetry.py`. No test calls a real model.

@@ -183,7 +183,7 @@ def _default_rules_extractor() -> Any:
     """Create the standard RulesExtractor, which asks an LLM (large language model) for deprecated APIs.
 
     The import happens here, on first use, because RulesExtractor needs an
-    LLM provider and key (OpenAI or Anthropic, see versionpilot/agents/llm_client.py);
+    LLM provider and key (OpenAI, Anthropic or Gemini, see versionpilot/agents/llm_client.py);
     without one it reports "unavailable".
     """
     from versionpilot.tools.rules_extractor import RulesExtractor

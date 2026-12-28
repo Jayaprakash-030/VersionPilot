@@ -36,24 +36,27 @@ Set these in your shell. The `versionpilot` CLI also reads a `.env` file in the 
 ```
 GITHUB_TOKEN=...                   # needed for GitHub repo checks
 
-# Optional: an LLM key for agent mode (OpenAI or Anthropic)
-VERSIONPILOT_LLM_PROVIDER=openai   # "openai" or "anthropic"
+# Optional: an LLM key for agent mode (OpenAI, Anthropic or Gemini)
+VERSIONPILOT_LLM_PROVIDER=openai   # "openai", "anthropic" or "gemini"
 VERSIONPILOT_LLM_API_KEY=...       # key for that provider
-VERSIONPILOT_LLM_MODEL=...         # optional; gpt-5.4-nano or claude-haiku-5-5 by default
+VERSIONPILOT_LLM_MODEL=...         # optional; the defaults are under "AI model settings"
 ```
 
 - **GITHUB_TOKEN:** without it, GitHub's API allows only 60 unauthenticated requests an hour, and a repo check can come back with no data and a risk level of Unknown. The CLI prints a warning when it is missing. Any personal access token with public read access works.
-- **LLM key (optional):** agent mode works without one: the critic uses fixed rules and the report comes from a template. With a key, those steps use the model you pick. If the `VERSIONPILOT_LLM_*` variables aren't set, VersionPilot falls back to `OPENAI_API_KEY` (and `OPENAI_MODEL`) or `ANTHROPIC_API_KEY`, whichever is set. Agent mode prints which provider and model it is using, or that it is running on its built-in rules.
+- **LLM key (optional):** agent mode works without one: the critic uses fixed rules and the report comes from a template. With a key, those steps use the model you pick. If the `VERSIONPILOT_LLM_*` variables aren't set, VersionPilot uses the first of these that is set: `OPENAI_API_KEY` (with `OPENAI_MODEL`), `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`. To use Gemini while an OpenAI key is around, set `VERSIONPILOT_LLM_PROVIDER=gemini`. Agent mode prints which provider and model it is using, or that it is running on its built-in rules.
 - **MCP server:** needs no LLM key; the AI in your editor does the judging (see below).
 
 ### AI model settings
 
-VersionPilot works with OpenAI (through the Responses API) or Anthropic (through the Messages API). Pick one with `VERSIONPILOT_LLM_PROVIDER`, `VERSIONPILOT_LLM_API_KEY` and, optionally, `VERSIONPILOT_LLM_MODEL` (see [Keys](#keys)).
+VersionPilot works with OpenAI (through the Responses API), Anthropic (through the Messages API) or Gemini (through the Gemini API's `generateContent`). Pick one with `VERSIONPILOT_LLM_PROVIDER`, `VERSIONPILOT_LLM_API_KEY` and, optionally, `VERSIONPILOT_LLM_MODEL` (see [Keys](#keys)).
 
 | Provider | Default model |
 |---|---|
 | `openai` | `gpt-5.4-nano` |
 | `anthropic` | `claude-haiku-5-5` |
+| `gemini` | `gemini-3.5-flash-lite` |
+
+A Gemini key comes from [Google AI Studio](https://aistudio.google.com/apikey). VersionPilot asks Google not to store its requests. On Gemini's free tier Google may use what you send to improve its products, so use a paid project for private code.
 
 All LLM steps have deterministic fallbacks, so agent mode still finishes when no key is set. In MCP mode the editor's own AI does the judging by default, so no key is needed there.
 

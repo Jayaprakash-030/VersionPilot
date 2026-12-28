@@ -309,8 +309,8 @@ def note_llm_for_agent_mode() -> str:
             line = f"[VersionPilot] Agent mode is using {provider} model {configured_model(provider)}."
         else:
             line = (
-                "[VersionPilot] No LLM key set (OPENAI_API_KEY, ANTHROPIC_API_KEY or "
-                "VERSIONPILOT_LLM_API_KEY), so agent mode will use its built-in rules."
+                "[VersionPilot] No LLM key set (OPENAI_API_KEY, ANTHROPIC_API_KEY, "
+                "GEMINI_API_KEY or VERSIONPILOT_LLM_API_KEY), so agent mode will use its built-in rules."
             )
     print(line, file=sys.stderr)
     return line

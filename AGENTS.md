@@ -99,7 +99,7 @@ Details: [mcp-server.md](docs/internals/mcp-server.md)
 `versionpilot/prompts.py`, `versionpilot/agents/llm_client.py`
 
 - Every system prompt, tool description and judging instruction is in one file under `PROMPTS_VERSION`. A test fails when the text changes and the version doesn't.
-- `LLMClient` works with OpenAI or Anthropic, retries, and counts tokens and cost. Used by the rules extractor, migration filter, critic and report.
+- `LLMClient` works with OpenAI, Anthropic or Gemini, retries, and counts tokens and cost. Used by the rules extractor, migration filter, critic and report.
 - `untrusted_block` marks text written by others as data, not instructions.
 
 Details: [prompts-and-llm.md](docs/internals/prompts-and-llm.md)
