@@ -6,7 +6,7 @@ from urllib.request import Request
 
 import pytest
 
-from app.core import http
+from versionpilot.core import http
 
 
 @pytest.fixture(autouse=True)

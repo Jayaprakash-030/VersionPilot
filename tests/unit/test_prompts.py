@@ -1,15 +1,15 @@
-"""Tests that every prompt loads from app/prompts.py and that its version moves when the text does."""
+"""Tests that every prompt loads from versionpilot/prompts.py and that its version moves when the text does."""
 from __future__ import annotations
 
 import re
 
 import pytest
 
-from app import prompts
-from app.agents import critic_node, migration_filter, report_node
-from app.breakage_schema import BREAKAGE_FIELDS
-from app.mcp_server import judging, server, tools
-from app.tools import rules_extractor
+from versionpilot import prompts
+from versionpilot.agents import critic_node, migration_filter, report_node
+from versionpilot.breakage_schema import BREAKAGE_FIELDS
+from versionpilot.mcp_server import judging, server, tools
+from versionpilot.tools import rules_extractor
 
 # PROMPTS_VERSION -> prompts_fingerprint() for that version. When you change any
 # prompt text, bump PROMPTS_VERSION and add its new fingerprint here.

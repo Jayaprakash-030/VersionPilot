@@ -34,7 +34,7 @@ dependencies = [
 [project.optional-dependencies]
 # MCP server (versionpilot-mcp). Uses the 2.x SDK API (MCPServer).
 mcp = ["mcp>=2.0,<3"]
-# Old-vs-new API comparison (app/analysis/api_diff.py). Without it the
+# Old-vs-new API comparison (versionpilot/analysis/api_diff.py). Without it the
 # comparison reports "unavailable" and everything else still works.
 api-diff = ["griffe>=1.7,<3"]
 dev = [
@@ -51,17 +51,17 @@ Repository = "https://github.com/Jayaprakash-030/VersionPilot"
 Issues = "https://github.com/Jayaprakash-030/VersionPilot/issues"
 
 [project.scripts]
-versionpilot = "app.main:main"
-versionpilot-mcp = "app.mcp_server.server:main"
+versionpilot = "versionpilot.main:main"
+versionpilot-mcp = "versionpilot.mcp_server.server:main"
 
 [tool.setuptools]
-# The repo's config/ folder ships inside the package as app/_config,
+# The repo's config/ folder ships inside the package as versionpilot/_config,
 # so the default scoring config works after a pip install.
-packages = ["app", "app.core", "app.agents", "app.analysis", "app.tools", "app.mcp_server", "app._config"]
-package-dir = { "app._config" = "config" }
+packages = ["versionpilot", "versionpilot.core", "versionpilot.agents", "versionpilot.analysis", "versionpilot.tools", "versionpilot.mcp_server", "versionpilot._config"]
+package-dir = { "versionpilot._config" = "config" }
 
 [tool.setuptools.package-data]
-"app._config" = ["scoring_v1.yaml"]
+"versionpilot._config" = ["scoring_v1.yaml"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

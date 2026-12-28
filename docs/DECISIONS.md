@@ -87,7 +87,7 @@ The main choices behind VersionPilot: what was decided, why, and what it rules o
 - **Rules out:** putting outside text straight into a prompt, and passing on links or commands found in it.
 
 ### One versioned file for prompts
-- **Decision:** all prompts and tool descriptions live in `app/prompts.py` under `PROMPTS_VERSION`, and a test fails if the text changes without a new version.
+- **Decision:** all prompts and tool descriptions live in `versionpilot/prompts.py` under `PROMPTS_VERSION`, and a test fails if the text changes without a new version.
 - **Why:** results record the version, so a change in quality can be traced to a change in wording.
 - **Rules out:** prompt text in other modules.
 
@@ -107,3 +107,10 @@ The main choices behind VersionPilot: what was decided, why, and what it rules o
 - **Decision:** the benchmark checks findings against the lines real projects changed in their own fix commits. Breaks VersionPilot is built to catch (removed, renamed, deprecated or changed arguments) are scored separately from everything those commits changed.
 - **Why:** hand-written fixtures show that the scanner works, not that it finds what breaks in practice. Many changed lines are behaviour changes that VersionPilot doesn't try to catch, so one combined number would hide both strengths and gaps.
 - **Rules out:** claiming accuracy from the fixtures alone.
+
+## Packaging
+
+### The package is called `versionpilot`
+- **Decision:** all the code installs under one top-level folder, `versionpilot`, the same name as the command.
+- **Why:** it is installed next to other people's code. It used to be called `app`, and many projects have their own `app` package, so Python could import the wrong one.
+- **Rules out:** installing any other top-level package, or keeping an `app` alias for old imports.

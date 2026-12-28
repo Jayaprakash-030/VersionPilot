@@ -197,9 +197,9 @@ Stable assertions:
 
 ## Prompt Evaluations (planned)
 
-Not built yet. Every prompt and judging instruction lives in `app/prompts.py`
+Not built yet. Every prompt and judging instruction lives in `versionpilot/prompts.py`
 under one `PROMPTS_VERSION`, and every judge answers breakages in the shape
-defined in `app/breakage_schema.py` (file, line, old API, reason, the
+defined in `versionpilot/breakage_schema.py` (file, line, old API, reason, the
 release-note line relied on, replacement, confidence).
 
 Prompt evaluations will use both:

@@ -3,7 +3,7 @@
 This is the local-folder counterpart of dependency_parser.fetch_dependencies:
 instead of downloading files from GitHub, it walks a folder on disk, finds
 requirements.txt and pyproject.toml files and merges their dependencies.
-Used by app/local_scan.py and the MCP server. Everything here only reads
+Used by versionpilot/local_scan.py and the MCP server. Everything here only reads
 files; nothing in a scanned project is created, changed or deleted.
 Main entry points: read_local_dependencies, find_dependency_files and
 resolve_project_path.

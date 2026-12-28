@@ -8,14 +8,14 @@ project code; they read the project folder and query PyPI (the Python package
 index), OSV (a public database of known vulnerabilities) and GitHub release notes.
 
 None of them needs an LLM key. check_upgrade and get_breaking_changes also
-compare the old and new versions' code directly (app/analysis/api_diff.py,
+compare the old and new versions' code directly (versionpilot/analysis/api_diff.py,
 no AI involved) so removed functions and changed arguments show up even when
 the release notes say nothing; check_upgrade lists the project lines those
 changes break in api_diff_breakages. check_upgrade and suggest_fix return evidence
 and instructions so the calling AI does the judging; see judging.py for who
 judges and sampling.py for asking the client's model through MCP sampling.
-The instruction and hint wording comes from app/prompts.py, and judged
-breakages follow the answer shape in app/breakage_schema.py.
+The instruction and hint wording comes from versionpilot/prompts.py, and judged
+breakages follow the answer shape in versionpilot/breakage_schema.py.
 """
 from __future__ import annotations
 
@@ -27,30 +27,30 @@ from urllib.request import Request, urlopen
 
 from packaging.version import InvalidVersion, Version
 
-from app.analysis import api_diff
-from app.analysis.changelog_analyzer import ChangelogAnalyzer
-from app.analysis.deprecated_api_scanner import DeprecatedAPIScanner
-from app.analysis.release_notes_fetcher import (
+from versionpilot.analysis import api_diff
+from versionpilot.analysis.changelog_analyzer import ChangelogAnalyzer
+from versionpilot.analysis.deprecated_api_scanner import DeprecatedAPIScanner
+from versionpilot.analysis.release_notes_fetcher import (
     ReleaseNotesFetcherError,
     fetch_release_notes_for_range,
     resolve_pin_lower_bound,
 )
-from app.core.dependency_freshness import (
+from versionpilot.core.dependency_freshness import (
     DependencyFreshnessError,
     check_dependency_freshness,
 )
-from app.core.dependency_parser import DependencyParserError
-from app.core.models import DependencySpec
-from app.local_scan import analyze_local_project
-from app.core.retry import RetryError, run_with_retry
-from app.core.vulnerability_scanner import (
+from versionpilot.core.dependency_parser import DependencyParserError
+from versionpilot.core.models import DependencySpec
+from versionpilot.local_scan import analyze_local_project
+from versionpilot.core.retry import RetryError, run_with_retry
+from versionpilot.core.vulnerability_scanner import (
     _SEVERITY_RANK,
     _dependency_to_osv_query,
     classify_vulnerability,
 )
 
-from app import prompts
-from app.breakage_schema import BREAKAGE_JSON_SCHEMA, validate_breakages
+from versionpilot import prompts
+from versionpilot.breakage_schema import BREAKAGE_JSON_SCHEMA, validate_breakages
 
 from . import judging
 from .project import (
@@ -183,10 +183,10 @@ def _default_rules_extractor() -> Any:
     """Create the standard RulesExtractor, which asks an LLM (large language model) for deprecated APIs.
 
     The import happens here, on first use, because RulesExtractor needs an
-    LLM provider and key (OpenAI or Anthropic, see app/agents/llm_client.py);
+    LLM provider and key (OpenAI or Anthropic, see versionpilot/agents/llm_client.py);
     without one it reports "unavailable".
     """
-    from app.tools.rules_extractor import RulesExtractor
+    from versionpilot.tools.rules_extractor import RulesExtractor
 
     return RulesExtractor()
 
@@ -798,7 +798,7 @@ def _server_breakages(
 
     The LLM extracts deprecated APIs from the notes (RulesExtractor) and an
     AST scan (DeprecatedAPIScanner) finds them in the code. Each hit becomes
-    a breakage in the shared answer shape (app/breakage_schema.py): its
+    a breakage in the shared answer shape (versionpilot/breakage_schema.py): its
     release_note_line is the note line that names the API, and confidence is
     "high" when that line names the full API, "medium" when only its last
     part. A hit whose API no note line names is dropped, so an API the LLM
@@ -912,7 +912,7 @@ def check_upgrade(
     mention_in_notes flag. It also returns plain scores (version gap, counts
     and an evidence-only upgrade risk) and short instructions telling the
     calling AI how to judge, with the answer format to use (answer_schema,
-    see app/breakage_schema.py). "breakages" starts empty and "judged_by" is
+    see versionpilot/breakage_schema.py). "breakages" starts empty and "judged_by" is
     "calling_agent"; the MCP server may fill them in from the client's model
     (sampling), and VERSIONPILOT_MCP_JUDGE=server fills them with
     VersionPilot's own LLM instead.

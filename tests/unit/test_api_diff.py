@@ -1,4 +1,4 @@
-"""Tests for the old-vs-new API comparison (app/analysis/api_diff.py) with small fake packages.
+"""Tests for the old-vs-new API comparison (versionpilot/analysis/api_diff.py) with small fake packages.
 
 No network: PyPI's JSON and the package files are served by a fake _http_get.
 griffe itself runs for real, in its own process, as it does in use.
@@ -14,8 +14,8 @@ import zipfile
 
 import pytest
 
-from app.analysis import api_diff
-from app.analysis.deprecated_api_scanner import DeprecatedAPIScanner
+from versionpilot.analysis import api_diff
+from versionpilot.analysis.deprecated_api_scanner import DeprecatedAPIScanner
 
 pytest.importorskip("griffe")
 

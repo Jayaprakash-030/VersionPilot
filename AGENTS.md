@@ -18,15 +18,15 @@ The comparison needs no AI key; the release-note rules do. Not every mode uses b
 
 | Mode | Starts at | Goes through |
 |---|---|---|
-| Basic, GitHub URL | `app/main.py` | `core/pipeline.run_pipeline`: health score only, no code scan |
-| Basic, local folder | `app/main.py` | `local_scan.analyze_local_project`: health score; with `--api-diff`, a scan with the comparison's rules |
-| Agent (`--mode agent`, GitHub URL only) | `app/main.py` | `agents/graph.run_graph`: evidence (scans with both kinds of rule), scoring, critic, then report, or recovery and back to evidence |
-| MCP server (`versionpilot-mcp`) | `app/mcp_server/server.py` | `mcp_server/tools.py`: scans with the comparison's rules and returns the release notes as evidence for the editor's own AI to judge |
+| Basic, GitHub URL | `versionpilot/main.py` | `core/pipeline.run_pipeline`: health score only, no code scan |
+| Basic, local folder | `versionpilot/main.py` | `local_scan.analyze_local_project`: health score; with `--api-diff`, a scan with the comparison's rules |
+| Agent (`--mode agent`, GitHub URL only) | `versionpilot/main.py` | `agents/graph.run_graph`: evidence (scans with both kinds of rule), scoring, critic, then report, or recovery and back to evidence |
+| MCP server (`versionpilot-mcp`) | `versionpilot/mcp_server/server.py` | `mcp_server/tools.py`: scans with the comparison's rules and returns the release notes as evidence for the editor's own AI to judge |
 
 ## What is implemented
 
 ### Release notes for every version in between
-`app/analysis/release_notes_fetcher.py`, `changelog_analyzer.py`
+`versionpilot/analysis/release_notes_fetcher.py`, `changelog_analyzer.py`
 
 - `fetch_release_notes_for_range` collects notes for each release from the pinned version to the target: GitHub releases, then changelog files, then a changelog link on another site, then the PyPI description. Each source only fills versions still missing.
 - The text is capped at about 30,000 characters, keeping versions that mention breaking changes first. The result lists versions with no notes and versions left out.
@@ -35,7 +35,7 @@ The comparison needs no AI key; the release-note rules do. Not every mode uses b
 Details: [release-notes.md](docs/internals/release-notes.md)
 
 ### Rules from the notes, with an LLM
-`app/tools/rules_extractor.py`
+`versionpilot/tools/rules_extractor.py`
 
 - `RulesExtractor.build_rules_dict` sends the notes in parts of 6,500 characters (at most 8) and gets back a JSON list of old names with replacement, severity and note.
 - A cut-off answer keeps its complete rules, and the status becomes `partial`. With no key the status is `unavailable` and the run goes on.
@@ -43,7 +43,7 @@ Details: [release-notes.md](docs/internals/release-notes.md)
 Details: [release-notes.md](docs/internals/release-notes.md#turning-notes-into-rules-with-the-llm)
 
 ### Comparison of the old and new code, without AI
-`app/analysis/api_diff.py`, `_api_diff_worker.py`
+`versionpilot/analysis/api_diff.py`, `_api_diff_worker.py`
 
 - `compare_package_versions` downloads both versions from PyPI into a private cache, unpacks only the Python files, and runs griffe on them in a separate process with a time limit. Nothing is installed or run.
 - It finds removed, renamed and moved names, changed arguments and changed defaults, and leaves out changes that don't affect callers, such as a moved name that can still be imported from the old place. Changed arguments of functions and classes written in a private file are reported under the public names they are imported by.
@@ -52,7 +52,7 @@ Details: [release-notes.md](docs/internals/release-notes.md#turning-notes-into-r
 Details: [version-comparison.md](docs/internals/version-comparison.md)
 
 ### The code scan
-`app/analysis/deprecated_api_scanner.py`
+`versionpilot/analysis/deprecated_api_scanner.py`
 
 - `DeprecatedAPIScanner` parses each `.py` file and matches import lines, dotted names (`np.float_`) and every later use of an imported name against the rules.
 - For argument changes, `_call_problems` checks each call's arguments.
@@ -61,7 +61,7 @@ Details: [version-comparison.md](docs/internals/version-comparison.md)
 Details: [code-scan.md](docs/internals/code-scan.md)
 
 ### Following variables
-`app/analysis/variable_tracking.py`
+`versionpilot/analysis/variable_tracking.py`
 
 - `method_uses` works out a variable's class from a class being built, a known return type, another variable, or an annotation. So `df = pd.read_csv(p)` then `df.append(x)` matches `pandas.DataFrame.append`.
 - When the class is unknown, a removed method is flagged as `possible`, and only if its name is distinctive (`is_distinctive_name`).
@@ -69,7 +69,7 @@ Details: [code-scan.md](docs/internals/code-scan.md)
 Details: [code-scan.md](docs/internals/code-scan.md#following-variables)
 
 ### Dependencies, health score and risk
-`app/core/`, `app/local_scan.py`
+`versionpilot/core/`, `versionpilot/local_scan.py`
 
 - Reads every `requirements.txt` and `pyproject.toml` (Poetry included), checks each package against PyPI for its age and OSV for known vulnerabilities, and reads the repo's activity from GitHub.
 - Score: activity 30%, dependencies 40%, security 30%, set in `config/scoring_v1.yaml`. The part scores are in `core/pipeline.py`, the total and risk cut-offs in `core/risk_scoring.py`.
@@ -78,7 +78,7 @@ Details: [code-scan.md](docs/internals/code-scan.md#following-variables)
 Details: [dependencies-and-scoring.md](docs/internals/dependencies-and-scoring.md)
 
 ### Agent mode
-`app/agents/`, `app/tools/tool_registry.py`, `app/analysis/migration_planner.py`
+`versionpilot/agents/`, `versionpilot/tools/tool_registry.py`, `versionpilot/analysis/migration_planner.py`
 
 - A LangGraph graph: `evidence_node` collects everything, `scoring_node` scores it, `critic_node` checks for contradictions, and `report_node` writes the report. When the critic rejects the result and a lookup failed on a passing network problem, `recovery_node` sends it back to evidence, at most twice.
 - `MigrationPlanner` builds ordered steps: fixes from confirmed findings first, then changes to review, then deprecations to plan for. `migration_filter.py` lets the LLM drop noisy review steps.
@@ -87,7 +87,7 @@ Details: [dependencies-and-scoring.md](docs/internals/dependencies-and-scoring.m
 Details: [agent-mode.md](docs/internals/agent-mode.md)
 
 ### The MCP server
-`app/mcp_server/`, `app/breakage_schema.py`
+`versionpilot/mcp_server/`, `versionpilot/breakage_schema.py`
 
 - Five read-only tools: `check_upgrade`, `scan_project`, `get_breaking_changes`, `suggest_fix` and `health_report`, plus an `upgrade_plan` prompt.
 - `check_upgrade` returns evidence: breaking lines from the notes, the lines that use the package, and the lines the comparison says will break. The editor's AI decides, either from the reply or through MCP sampling (`sampling.py`).
@@ -96,7 +96,7 @@ Details: [agent-mode.md](docs/internals/agent-mode.md)
 Details: [mcp-server.md](docs/internals/mcp-server.md)
 
 ### Prompts and the LLM client
-`app/prompts.py`, `app/agents/llm_client.py`
+`versionpilot/prompts.py`, `versionpilot/agents/llm_client.py`
 
 - Every system prompt, tool description and judging instruction is in one file under `PROMPTS_VERSION`. A test fails when the text changes and the version doesn't.
 - `LLMClient` works with OpenAI or Anthropic, retries, and counts tokens and cost. Used by the rules extractor, migration filter, critic and report.
@@ -105,7 +105,7 @@ Details: [mcp-server.md](docs/internals/mcp-server.md)
 Details: [prompts-and-llm.md](docs/internals/prompts-and-llm.md)
 
 ### Command line and saved reports
-`app/main.py`
+`versionpilot/main.py`
 
 - `main` picks the mode from the target and options and saves a JSON report in `artifacts/`. A GitHub run reuses a saved report for the same link, options, config and LLM, even if the repo or its packages have changed since. `--force` skips that.
 
@@ -155,12 +155,12 @@ Don't assume these exist, and don't describe them as working:
 | Which variables get a known class | `analysis/variable_tracking.py` | Its module docstring lists the cases covered. No fixture needed: fixtures don't record certainty |
 | Which changelog lines count as breaking | `ChangelogAnalyzer` patterns in `analysis/changelog_analyzer.py` | These are hints, never file-and-line findings |
 | Where release notes come from | `fetch_release_notes_for_range` in `analysis/release_notes_fetcher.py` | |
-| Any prompt or tool description | `app/prompts.py` | Bump `PROMPTS_VERSION` and add the new `prompts.prompts_fingerprint()` value to `KNOWN_FINGERPRINTS` in `tests/unit/test_prompts.py` |
-| An agent step | Its node in `app/agents/`; order and retry rule in `graph.py` | New state keys go in both `VersionPilotState` and `create_initial_state` in `state.py` |
+| Any prompt or tool description | `versionpilot/prompts.py` | Bump `PROMPTS_VERSION` and add the new `prompts.prompts_fingerprint()` value to `KNOWN_FINGERPRINTS` in `tests/unit/test_prompts.py` |
+| An agent step | Its node in `versionpilot/agents/`; order and retry rule in `graph.py` | New state keys go in both `VersionPilotState` and `create_initial_state` in `state.py` |
 | An MCP tool | `mcp_server/tools.py`, listed in `TOOL_FUNCTIONS` in `server.py` | Title and description go in `prompts.MCP_TOOL_DESCRIPTIONS`, which counts as a prompt change (row above); update `tests/unit/test_mcp_server.py` and the tool table in `docs/USAGE.md` |
 | Scoring | Weights in `config/scoring_v1.yaml`; the three part scores in `core/pipeline.py`; the weighted total and risk cut-offs in `core/risk_scoring.py` | The GitHub and local paths share these |
 | A new dependency file format | `MANIFEST_FILENAMES`, a parser and `fetch_dependencies` in `core/dependency_parser.py`; `_parse_dependency_file` in `core/local_project.py` | Update "Not built yet" here, and the lists of supported files in `docs/HOW_IT_WORKS.md` and `docs/USAGE.md` |
-| A CLI option | `parse_args` in `app/main.py` | If it changes a GitHub run's result, add it to `build_cache_key` |
+| A CLI option | `parse_args` in `versionpilot/main.py` | If it changes a GitHub run's result, add it to `build_cache_key` |
 
 ## Commands
 
@@ -168,8 +168,8 @@ Don't assume these exist, and don't describe them as working:
 pip install -e ".[dev,mcp]"        # Python 3.11+; dev includes griffe
 python -m pytest                   # all tests: no network, no keys
 python -m pytest tests/unit/test_deprecated_api_scanner.py
-python -m app.main path/to/project --api-diff
-python -m app.mcp_server           # MCP server over stdio
+python -m versionpilot.main path/to/project --api-diff
+python -m versionpilot.mcp_server  # MCP server over stdio
 python -m eval.evaluate_scanner eval/fixtures/deprecated_api   # only wildcard_import_usage should fail
 python -m pipelines.promote_model  # before approving new weights, prompts or a default model
 python eval/benchmark/run_benchmark.py && python eval/benchmark/score_benchmark.py   # 43 real upgrades, no AI; needs the network
@@ -187,7 +187,7 @@ CI runs the full test suite on Python 3.12 for every pull request into `main`.
 - **`possible` is not `confirmed`.** Keep the two apart in counts, reports and migration plans.
 - **`griffe` is imported only in `_api_diff_worker.py`**, and the MCP SDK only in `server.py` and `sampling.py`. Both are optional installs.
 - **New calls to GitHub, PyPI and OSV** go through `core/retry.run_with_retry` and send `core/http.USER_AGENT`. In `core/`, GitHub calls use `github_headers` and `open_github` from `core/http.py`, so the token reaches GitHub only.
-- A new package folder under `app/` must be added to `[tool.setuptools] packages` in `pyproject.toml`, or a pip install leaves it out.
+- A new package folder under `versionpilot/` must be added to `[tool.setuptools] packages` in `pyproject.toml`, or a pip install leaves it out.
 - Add tests with every change, in the matching `tests/unit/test_<module>.py`. They use fakes for every network and LLM call. `tests/conftest.py` turns the version comparison off; a test that needs it sets `VERSIONPILOT_API_DIFF=1` and serves fake packages.
 - `eval/*.json`, the benchmark's `scores_*.json`, `config/*` (except the two tracked files) and `artifacts/` are git-ignored. A new file there won't show up in `git status`; one that belongs in the repo needs an exception in `.gitignore`.
 - Ask before adding a dependency. Commit messages are one short plain line.

@@ -3,7 +3,7 @@
 ToolRegistry wraps VersionPilot's existing modules (the V1 pipeline,
 dependency parser, release notes fetcher, changelog analyzer, deprecated API
 scanner and migration planner) so that no step ever raises; each returns a
-dict with "status" "ok" or "error". Its main user is app/agents/evidence_node.py.
+dict with "status" "ok" or "error". Its main user is versionpilot/agents/evidence_node.py.
 """
 from __future__ import annotations
 
@@ -13,17 +13,17 @@ import subprocess
 import tempfile
 from typing import Any
 
-from app.analysis.changelog_analyzer import ChangelogAnalyzer
-from app.core.dependency_parser import fetch_dependencies
-from app.analysis.api_diff import compare_package_versions
-from app.analysis.deprecated_api_scanner import DeprecatedAPIScanner
-from app.analysis.migration_planner import MigrationPlanner
-from app.core.github_client import GitHubClientError, parse_repo_url
-from app.core.pipeline import is_transient_error, run_pipeline
-from app.analysis.release_notes_fetcher import (
+from versionpilot.analysis.changelog_analyzer import ChangelogAnalyzer
+from versionpilot.core.dependency_parser import fetch_dependencies
+from versionpilot.analysis.api_diff import compare_package_versions
+from versionpilot.analysis.deprecated_api_scanner import DeprecatedAPIScanner
+from versionpilot.analysis.migration_planner import MigrationPlanner
+from versionpilot.core.github_client import GitHubClientError, parse_repo_url
+from versionpilot.core.pipeline import is_transient_error, run_pipeline
+from versionpilot.analysis.release_notes_fetcher import (
     fetch_release_notes as _fetch_release_notes,
 )
-from app.analysis.release_notes_fetcher import (
+from versionpilot.analysis.release_notes_fetcher import (
     fetch_dependency_release_notes as _fetch_dep_release_notes,
 )
 
@@ -109,7 +109,7 @@ class ToolRegistry:
     ) -> dict[str, Any]:
         """Run the full V1 pipeline and return the HealthReport as a dict.
 
-        The V1 pipeline (app/core/pipeline.py) is the original straight-line
+        The V1 pipeline (versionpilot/core/pipeline.py) is the original straight-line
         health check: GitHub activity, outdated dependencies and known
         vulnerabilities, turned into scores.
 
@@ -219,7 +219,7 @@ class ToolRegistry:
         from_version: str | None,
         to_version: str | None,
     ) -> dict[str, Any]:
-        """Compare the public API of two versions of a package (app/analysis/api_diff.py).
+        """Compare the public API of two versions of a package (versionpilot/analysis/api_diff.py).
 
         Needs no LLM. Returns the api_diff result dict: status ("ok",
         "partial", "skipped", "unavailable" or "error"), reason, changes and

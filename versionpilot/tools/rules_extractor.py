@@ -1,7 +1,7 @@
 """Use an LLM to pull deprecated and removed APIs out of a package's release notes.
 
 LLM means large language model, here OpenAI's or Anthropic's, reached
-through app/agents/llm_client.py. RulesExtractor turns free-text notes into "rules"
+through versionpilot/agents/llm_client.py. RulesExtractor turns free-text notes into "rules"
 (old symbol, replacement, severity, note) that DeprecatedAPIScanner then looks
 for in the code. Used by the evidence agent node and the MCP check_upgrade tool.
 """
@@ -11,10 +11,10 @@ import json
 import re
 from typing import Optional
 
-from app import prompts
-from app.agents.llm_client import LLMClient
+from versionpilot import prompts
+from versionpilot.agents.llm_client import LLMClient
 
-# The wording lives in app/prompts.py with every other prompt.
+# The wording lives in versionpilot/prompts.py with every other prompt.
 _SYSTEM_PROMPT = prompts.RULES_EXTRACTOR_SYSTEM
 
 # Release notes longer than this are sent in parts. The fetcher caps one

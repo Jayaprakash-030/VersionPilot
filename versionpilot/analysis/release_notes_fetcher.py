@@ -39,10 +39,10 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 from packaging.specifiers import InvalidSpecifier, SpecifierSet
 from packaging.version import InvalidVersion, Version
 
-from app.core.dependency_parser import version_from_specifiers
-from app.core.github_client import parse_repo_url
-from app.core.http import USER_AGENT
-from app.core.retry import RetryError, run_with_retry
+from versionpilot.core.dependency_parser import version_from_specifiers
+from versionpilot.core.github_client import parse_repo_url
+from versionpilot.core.http import USER_AGENT
+from versionpilot.core.retry import RetryError, run_with_retry
 
 # Work limits, so one huge project cannot make a scan crawl or flood the report.
 _RELEASES_PER_PAGE = 100

@@ -1,7 +1,7 @@
 import unittest
 from pathlib import Path
 
-from app.analysis.deprecated_api_scanner import DeprecatedAPIScanner
+from versionpilot.analysis.deprecated_api_scanner import DeprecatedAPIScanner
 
 _FLASK_RULES = {
     "flask": {
@@ -104,7 +104,7 @@ if __name__ == "__main__":
 
 
 def test_deeply_nested_file_is_skipped_not_fatal(tmp_path):
-    from app.analysis.deprecated_api_scanner import DeprecatedAPIScanner
+    from versionpilot.analysis.deprecated_api_scanner import DeprecatedAPIScanner
 
     (tmp_path / "ok.py").write_text("import flask\nflask.Markup('x')\n", encoding="utf-8")
     # Python's parser gives up on this with RecursionError or MemoryError.
@@ -118,7 +118,7 @@ def test_deeply_nested_file_is_skipped_not_fatal(tmp_path):
 
 
 def test_very_large_file_is_skipped(tmp_path, monkeypatch):
-    from app.analysis import deprecated_api_scanner as module
+    from versionpilot.analysis import deprecated_api_scanner as module
 
     monkeypatch.setattr(module, "MAX_SCAN_FILE_BYTES", 100)
     (tmp_path / "big.py").write_text("import flask\n" + "#" * 500 + "\n", encoding="utf-8")

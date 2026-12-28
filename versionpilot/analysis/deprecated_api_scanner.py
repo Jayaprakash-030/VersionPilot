@@ -24,7 +24,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, Dict, Iterable, List
 
-from app.analysis.variable_tracking import MethodUse, TypeInfo, method_uses
+from versionpilot.analysis.variable_tracking import MethodUse, TypeInfo, method_uses
 
 # Folders that hold other people's code or build output, not the project's own code.
 SKIPPED_DIR_NAMES = frozenset(

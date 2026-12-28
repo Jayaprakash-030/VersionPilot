@@ -1,6 +1,6 @@
 import unittest
 
-from app.analysis.migration_planner import MigrationPlanner
+from versionpilot.analysis.migration_planner import MigrationPlanner
 
 
 class TestMigrationPlanner(unittest.TestCase):

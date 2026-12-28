@@ -1,10 +1,10 @@
 # The command line and saved reports
 
-`versionpilot` starts at `main` in `app/main.py`. It decides which kind of check to run, runs it, and saves a JSON report. What each option does is in [USAGE.md](../USAGE.md#command-line-options).
+`versionpilot` starts at `main` in `versionpilot/main.py`. It decides which kind of check to run, runs it, and saves a JSON report. What each option does is in [USAGE.md](../USAGE.md#command-line-options).
 
 ## Which path a run takes
 
-`is_remote_target` (in `app/local_scan.py`) looks at the target:
+`is_remote_target` (in `versionpilot/local_scan.py`) looks at the target:
 
 | Target | Path |
 |---|---|
@@ -34,7 +34,7 @@ Two other things are saved, both in the user's cache folder: [downloaded package
 
 ## Finding the config
 
-`--config` defaults to `config/scoring_v1.yaml`. `_resolve_config_path` tries the path as given, then the repo checkout, then the copy bundled in the installed package (`app/_config`), so the command works from any folder.
+`--config` defaults to `config/scoring_v1.yaml`. `_resolve_config_path` tries the path as given, then the repo checkout, then the copy bundled in the installed package (`versionpilot/_config`), so the command works from any folder.
 
 ## Changing this part
 

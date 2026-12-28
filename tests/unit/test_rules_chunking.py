@@ -3,11 +3,11 @@ from __future__ import annotations
 
 import json
 
-from app import prompts
-from app.agents.report_node import _template_report
-from app.agents.state import create_initial_state
-from app.tools import rules_extractor
-from app.tools.rules_extractor import (
+from versionpilot import prompts
+from versionpilot.agents.report_node import _template_report
+from versionpilot.agents.state import create_initial_state
+from versionpilot.tools import rules_extractor
+from versionpilot.tools.rules_extractor import (
     ANSWER_MAX_TOKENS,
     CHUNK_CHARS,
     MAX_CHUNKS,

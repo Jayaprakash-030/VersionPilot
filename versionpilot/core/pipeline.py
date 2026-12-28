@@ -3,7 +3,7 @@
 run_pipeline collects GitHub activity numbers, reads the repo's dependency
 files, counts outdated dependencies and known vulnerabilities, turns each into
 a 0 to 100 score, and combines them into a HealthReport. A step that fails is
-recorded instead of stopping the run. The CLI (app/main.py) and the evidence
+recorded instead of stopping the run. The CLI (versionpilot/main.py) and the evidence
 agent node (through tools/tool_registry.run_v1_pipeline) call run_pipeline;
 the scoring helpers here are also reused by the scoring agent node and the
 local-folder scan.

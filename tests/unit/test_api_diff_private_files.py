@@ -7,8 +7,8 @@ from __future__ import annotations
 
 import pytest
 
-from app.analysis import api_diff
-from app.analysis.deprecated_api_scanner import DeprecatedAPIScanner
+from versionpilot.analysis import api_diff
+from versionpilot.analysis.deprecated_api_scanner import DeprecatedAPIScanner
 
 pytest.importorskip("griffe")
 from tests.unit.test_api_diff import FakePyPI, by_symbol, make_wheel  # noqa: E402
@@ -140,7 +140,7 @@ def test_function_that_moved_into_a_private_file(monkeypatch, tmp_path):
 
 
 def test_many_argument_changes_never_push_out_a_removed_name(monkeypatch, tmp_path):
-    from app.analysis import _api_diff_worker as worker
+    from versionpilot.analysis import _api_diff_worker as worker
 
     for version, files in (("old", OLD), ("new", NEW)):
         for name, text in files.items():

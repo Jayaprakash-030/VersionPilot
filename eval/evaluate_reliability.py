@@ -6,11 +6,11 @@ from pathlib import Path
 from typing import Any
 from unittest.mock import patch
 
-from app.agents.evidence_node import evidence_node
-from app.agents.report_node import report_node
-from app.agents.scoring_node import scoring_node
-from app.agents.state import create_initial_state
-from app.tools.rules_extractor import RulesExtractor
+from versionpilot.agents.evidence_node import evidence_node
+from versionpilot.agents.report_node import report_node
+from versionpilot.agents.scoring_node import scoring_node
+from versionpilot.agents.state import create_initial_state
+from versionpilot.tools.rules_extractor import RulesExtractor
 from eval.evaluate_migrations import evaluate_fixture as evaluate_migration_fixture
 
 MIGRATION_FIXTURE = "eval/fixtures/migration_cases/flask_removed_escape"
@@ -136,8 +136,8 @@ def _report_llm_invalid_json_scenario() -> dict[str, Any]:
     """Verify report_node falls back when the LLM returns invalid JSON."""
     state = _create_report_state()
 
-    with patch("app.agents.report_node.LLMClient.is_available", return_value=True), patch(
-        "app.agents.report_node.LLMClient"
+    with patch("versionpilot.agents.report_node.LLMClient.is_available", return_value=True), patch(
+        "versionpilot.agents.report_node.LLMClient"
     ) as mock_llm:
         mock_llm.return_value.call.return_value = "not valid json"
         result = report_node(state)
@@ -184,7 +184,7 @@ def _critic_rejected_report_scenario() -> dict[str, Any]:
         }
     )
 
-    with patch("app.agents.report_node.LLMClient.is_available", return_value=False):
+    with patch("versionpilot.agents.report_node.LLMClient.is_available", return_value=False):
         result = report_node(state)
 
     final_report = result["final_report"]
@@ -240,7 +240,7 @@ def _critical_evidence_failure_scenario(failed_step: str) -> dict[str, Any]:
     )
 
     scored = {**state, **scoring_node(state)}
-    with patch("app.agents.report_node.LLMClient.is_available", return_value=False):
+    with patch("versionpilot.agents.report_node.LLMClient.is_available", return_value=False):
         report_result = report_node(scored)
 
     final_report = report_result["final_report"]
@@ -265,8 +265,8 @@ def _clone_failure_scenario() -> dict[str, Any]:
     """Verify clone_repo failure is recorded in failed steps and provenance."""
     state = create_initial_state("https://github.com/example/repo", repo_path="")
 
-    with patch("app.agents.evidence_node.ToolRegistry") as mock_registry_class, patch(
-        "app.agents.evidence_node.RulesExtractor"
+    with patch("versionpilot.agents.evidence_node.ToolRegistry") as mock_registry_class, patch(
+        "versionpilot.agents.evidence_node.RulesExtractor"
     ) as mock_extractor:
         registry = mock_registry_class.return_value
         registry.run_v1_pipeline.return_value = {

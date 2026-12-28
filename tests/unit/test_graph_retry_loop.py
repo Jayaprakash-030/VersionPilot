@@ -5,8 +5,8 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from app.agents.graph import build_graph
-from app.agents.state import create_initial_state
+from versionpilot.agents.graph import build_graph
+from versionpilot.agents.state import create_initial_state
 
 
 # ---------------------------------------------------------------------------
@@ -45,9 +45,9 @@ def _mock_registry(pipeline_result=None):
 @pytest.fixture(autouse=True)
 def mock_externals():
     with (
-        patch("app.agents.evidence_node.ToolRegistry", return_value=_mock_registry()),
-        patch("app.agents.evidence_node.RulesExtractor", return_value=MagicMock(build_rules_dict=MagicMock(return_value={}))),
-        patch("app.agents.critic_node.LLMClient.is_available", return_value=False),
+        patch("versionpilot.agents.evidence_node.ToolRegistry", return_value=_mock_registry()),
+        patch("versionpilot.agents.evidence_node.RulesExtractor", return_value=MagicMock(build_rules_dict=MagicMock(return_value={}))),
+        patch("versionpilot.agents.critic_node.LLMClient.is_available", return_value=False),
     ):
         yield
 
@@ -55,7 +55,7 @@ def mock_externals():
 def _transient_externals():
     """Patch the evidence tools so every V1 pipeline run reports a timed-out lookup."""
     return patch(
-        "app.agents.evidence_node.ToolRegistry",
+        "versionpilot.agents.evidence_node.ToolRegistry",
         return_value=_mock_registry(_TRANSIENT_RESULT),
     )
 
@@ -89,20 +89,20 @@ def _make_critic(fail_times: int):
 
 class TestRetryThenPass:
     def test_retry_count_is_1_after_one_failure(self):
-        with _transient_externals(), patch("app.agents.graph.critic_node", _make_critic(fail_times=1)):
+        with _transient_externals(), patch("versionpilot.agents.graph.critic_node", _make_critic(fail_times=1)):
             graph = build_graph()
             result = graph.invoke(_initial_state())
         assert result["retry_count"] == 1
 
     def test_recovery_appears_in_trace(self):
-        with _transient_externals(), patch("app.agents.graph.critic_node", _make_critic(fail_times=1)):
+        with _transient_externals(), patch("versionpilot.agents.graph.critic_node", _make_critic(fail_times=1)):
             graph = build_graph()
             result = graph.invoke(_initial_state())
         nodes = [e["node"] for e in result["agent_trace"]]
         assert "recovery" in nodes
 
     def test_graph_reaches_report_after_retry(self):
-        with _transient_externals(), patch("app.agents.graph.critic_node", _make_critic(fail_times=1)):
+        with _transient_externals(), patch("versionpilot.agents.graph.critic_node", _make_critic(fail_times=1)):
             graph = build_graph()
             result = graph.invoke(_initial_state())
         nodes = [e["node"] for e in result["agent_trace"]]
@@ -112,20 +112,20 @@ class TestRetryThenPass:
 
 class TestMaxRetries:
     def test_graph_reaches_report_when_critic_always_fails(self):
-        with _transient_externals(), patch("app.agents.graph.critic_node", _make_critic(fail_times=99)):
+        with _transient_externals(), patch("versionpilot.agents.graph.critic_node", _make_critic(fail_times=99)):
             graph = build_graph()
             result = graph.invoke(_initial_state())
         nodes = [e["node"] for e in result["agent_trace"]]
         assert "report" in nodes
 
     def test_retry_count_capped_at_2(self):
-        with _transient_externals(), patch("app.agents.graph.critic_node", _make_critic(fail_times=99)):
+        with _transient_externals(), patch("versionpilot.agents.graph.critic_node", _make_critic(fail_times=99)):
             graph = build_graph()
             result = graph.invoke(_initial_state())
         assert result["retry_count"] == 2
 
     def test_confidence_degraded_after_two_retries(self):
-        with _transient_externals(), patch("app.agents.graph.critic_node", _make_critic(fail_times=99)):
+        with _transient_externals(), patch("versionpilot.agents.graph.critic_node", _make_critic(fail_times=99)):
             graph = build_graph()
             result = graph.invoke(_initial_state())
         # Two recovery passes: 1.0 → 0.8 → 0.6 (but scoring_node recomputes from failed_steps)
@@ -146,7 +146,7 @@ class TestHappyPathNoRecovery:
 
 class TestRecoveryRefetchesEvidence:
     def test_evidence_runs_again_after_each_recovery(self):
-        with _transient_externals(), patch("app.agents.graph.critic_node", _make_critic(fail_times=99)):
+        with _transient_externals(), patch("versionpilot.agents.graph.critic_node", _make_critic(fail_times=99)):
             graph = build_graph()
             result = graph.invoke(_initial_state())
         nodes = [e["node"] for e in result["agent_trace"]]
@@ -160,8 +160,8 @@ class TestRecoveryRefetchesEvidence:
         registry = _mock_registry()
         registry.run_v1_pipeline.side_effect = [_TRANSIENT_RESULT, _PIPELINE_RESULT]
         with (
-            patch("app.agents.evidence_node.ToolRegistry", return_value=registry),
-            patch("app.agents.graph.critic_node", _make_critic(fail_times=1)),
+            patch("versionpilot.agents.evidence_node.ToolRegistry", return_value=registry),
+            patch("versionpilot.agents.graph.critic_node", _make_critic(fail_times=1)),
         ):
             graph = build_graph()
             result = graph.invoke(_initial_state())
@@ -184,8 +184,8 @@ class TestNoRetryOnPermanentFailure:
             "permanent_failure": True,
         }
         with (
-            patch("app.agents.evidence_node.ToolRegistry", return_value=registry),
-            patch("app.agents.graph.critic_node", _make_critic(fail_times=99)),
+            patch("versionpilot.agents.evidence_node.ToolRegistry", return_value=registry),
+            patch("versionpilot.agents.graph.critic_node", _make_critic(fail_times=99)),
         ):
             graph = build_graph()
             result = graph.invoke(_initial_state())
@@ -201,8 +201,8 @@ class TestNoRetryWhenARetryCannotHelp:
     def test_critic_disagreement_without_failures_reports_once(self):
         registry = _mock_registry()
         with (
-            patch("app.agents.evidence_node.ToolRegistry", return_value=registry),
-            patch("app.agents.graph.critic_node", _make_critic(fail_times=99)),
+            patch("versionpilot.agents.evidence_node.ToolRegistry", return_value=registry),
+            patch("versionpilot.agents.graph.critic_node", _make_critic(fail_times=99)),
         ):
             result = build_graph().invoke(_initial_state())
 
@@ -220,8 +220,8 @@ class TestNoRetryWhenARetryCannotHelp:
             }
         )
         with (
-            patch("app.agents.evidence_node.ToolRegistry", return_value=registry),
-            patch("app.agents.graph.critic_node", _make_critic(fail_times=99)),
+            patch("versionpilot.agents.evidence_node.ToolRegistry", return_value=registry),
+            patch("versionpilot.agents.graph.critic_node", _make_critic(fail_times=99)),
         ):
             result = build_graph().invoke(_initial_state())
 
@@ -247,7 +247,7 @@ class TestOneHighVulnerability:
 
     def test_runs_once_and_reports_medium(self):
         registry = self._registry()
-        with patch("app.agents.evidence_node.ToolRegistry", return_value=registry):
+        with patch("versionpilot.agents.evidence_node.ToolRegistry", return_value=registry):
             result = build_graph().invoke(_initial_state())
 
         assert registry.run_v1_pipeline.call_count == 1
@@ -261,9 +261,9 @@ class TestOneHighVulnerability:
         llm.input_tokens = llm.output_tokens = 0
         llm.estimated_cost_usd = 0.0
         with (
-            patch("app.agents.evidence_node.ToolRegistry", return_value=self._registry()),
-            patch("app.agents.critic_node.LLMClient.is_available", return_value=True),
-            patch("app.agents.critic_node.LLMClient", return_value=llm),
+            patch("versionpilot.agents.evidence_node.ToolRegistry", return_value=self._registry()),
+            patch("versionpilot.agents.critic_node.LLMClient.is_available", return_value=True),
+            patch("versionpilot.agents.critic_node.LLMClient", return_value=llm),
         ):
             result = build_graph().invoke(_initial_state())
 

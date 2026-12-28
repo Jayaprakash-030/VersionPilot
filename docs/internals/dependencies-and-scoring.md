@@ -2,7 +2,7 @@
 
 This part finds a project's dependencies, checks how old and how vulnerable they are, and turns that into a health score. The score is separate from the [code scan](code-scan.md): breaking lines don't change it.
 
-Everything here is in `app/core/`, which imports nothing from the rest of `app/`.
+Everything here is in `versionpilot/core/`, which imports nothing from the rest of `versionpilot/`.
 
 | File | Job |
 |---|---|
@@ -16,7 +16,7 @@ Everything here is in `app/core/`, which imports nothing from the rest of `app/`
 | `models.py` | The frozen dataclasses passed between them, such as `DependencySpec` and `HealthReport` |
 | `retry.py`, `http.py` | Retries; the shared User-Agent; `github_headers` and `open_github`, which send `GITHUB_TOKEN` to `api.github.com` and drop it if a redirect goes anywhere else |
 
-`app/local_scan.py` runs the same checks on a local folder.
+`versionpilot/local_scan.py` runs the same checks on a local folder.
 
 ## Reading dependency files
 

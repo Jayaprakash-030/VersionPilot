@@ -1,6 +1,6 @@
 """Shared test setup.
 
-The old-vs-new API comparison (app/analysis/api_diff.py) downloads packages
+The old-vs-new API comparison (versionpilot/analysis/api_diff.py) downloads packages
 from PyPI, so it is turned off for every test by default and its cache points
 at a temporary folder. Tests of the comparison turn it back on with
 monkeypatch.setenv("VERSIONPILOT_API_DIFF", "1") and use fake packages.

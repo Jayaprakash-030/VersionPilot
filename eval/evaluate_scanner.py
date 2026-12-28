@@ -4,7 +4,7 @@ import argparse
 import json
 from pathlib import Path
 
-from app.analysis.deprecated_api_scanner import DeprecatedAPIScanner
+from versionpilot.analysis.deprecated_api_scanner import DeprecatedAPIScanner
 from eval.metrics import FindingKey, calculate_detection_metrics
 
 

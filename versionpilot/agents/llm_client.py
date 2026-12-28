@@ -36,7 +36,7 @@ load_dotenv()
 
 from langsmith import traceable
 
-from app.core.http import USER_AGENT
+from versionpilot.core.http import USER_AGENT
 
 
 SUPPORTED_PROVIDERS = ("openai", "anthropic")

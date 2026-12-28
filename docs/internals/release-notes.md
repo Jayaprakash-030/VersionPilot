@@ -4,9 +4,9 @@ This part finds the release notes for every version an upgrade crosses, picks ou
 
 | File | Job |
 |---|---|
-| `app/analysis/release_notes_fetcher.py` | Downloads and joins the notes for a version range |
-| `app/analysis/changelog_analyzer.py` | Finds breaking-change and deprecation lines with patterns, no LLM |
-| `app/tools/rules_extractor.py` | Asks the LLM for the old names in the notes and returns them as rules |
+| `versionpilot/analysis/release_notes_fetcher.py` | Downloads and joins the notes for a version range |
+| `versionpilot/analysis/changelog_analyzer.py` | Finds breaking-change and deprecation lines with patterns, no LLM |
+| `versionpilot/tools/rules_extractor.py` | Asks the LLM for the old names in the notes and returns them as rules |
 
 Used by agent mode (`evidence_node.py`, through `ToolRegistry`) and the MCP server (`_fetch_notes` in `tools.py`). Basic mode never reads release notes.
 
@@ -87,6 +87,6 @@ There are two functions called `merge_rules`. This one joins parts of one packag
 |---|---|
 | Add a source of notes | Write a function that calls `collected.add(version, source, text)`, call it in `fetch_release_notes_for_range` after the existing sources, and give it a name in `_SOURCE_SUMMARY`. Download through `_http_get` |
 | Recognize another breaking phrase | Add to the patterns at the top of `ChangelogAnalyzer`. Add a test for a line that should not match, too |
-| Change what the LLM is asked | `RULES_EXTRACTOR_SYSTEM` in `app/prompts.py`; see [prompts and the LLM client](prompts-and-llm.md#changing-a-prompt) |
+| Change what the LLM is asked | `RULES_EXTRACTOR_SYSTEM` in `versionpilot/prompts.py`; see [prompts and the LLM client](prompts-and-llm.md#changing-a-prompt) |
 
 **Tests:** `test_release_notes_fetcher.py`, `test_changelog_analyzer.py`, `test_rules_extractor.py`, `test_rules_chunking.py`. The network is faked by replacing `_http_get`.

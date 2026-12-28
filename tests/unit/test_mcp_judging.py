@@ -6,8 +6,8 @@ from pathlib import Path
 
 import pytest
 
-from app.breakage_schema import BREAKAGE_FIELDS
-from app.mcp_server import judging, project
+from versionpilot.breakage_schema import BREAKAGE_FIELDS
+from versionpilot.mcp_server import judging, project
 
 BELONGS = project.package_matcher("oldlib")
 

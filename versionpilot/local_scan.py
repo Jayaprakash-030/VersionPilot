@@ -60,7 +60,7 @@ def _default_config_path() -> Path:
     """Find the scoring config file that ships with VersionPilot, located from this file rather than the current folder.
 
     Looks for the copy that a pip install puts inside the package
-    (app/_config/), then app/config/, then the repository's top-level
+    (versionpilot/_config/), then versionpilot/config/, then the repository's top-level
     config/ folder. If none exists, it still returns the last path, and
     loading it fails later.
     """

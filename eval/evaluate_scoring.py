@@ -5,9 +5,9 @@ from unittest.mock import patch
 
 import pytest
 
-from app.agents.report_node import report_node
-from app.agents.state import create_initial_state
-from app.core.pipeline import determine_risk_level
+from versionpilot.agents.report_node import report_node
+from versionpilot.agents.state import create_initial_state
+from versionpilot.core.pipeline import determine_risk_level
 
 BEHAVIORAL_TEST_PATH = "tests/behavioral/test_scoring_behavior.py"
 CRITICAL_FAILURE_STEPS = [
@@ -53,7 +53,7 @@ def count_misleading_verified_low_results() -> int:
             "critic_feedback": "Report could not be verified",
         }
     )
-    with patch("app.agents.report_node.LLMClient.is_available", return_value=False):
+    with patch("versionpilot.agents.report_node.LLMClient.is_available", return_value=False):
         published_risks.append(report_node(state)["final_report"]["risk_level"])
 
     return sum(risk == "Low" for risk in published_risks)

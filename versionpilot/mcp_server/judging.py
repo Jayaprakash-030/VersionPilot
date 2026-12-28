@@ -14,8 +14,8 @@ Who judges is set by the VERSIONPILOT_MCP_JUDGE environment variable:
 it, else the calling agent), "agent" (never sample; always return the evidence
 pack) or "server" (use VersionPilot's own LLM key, the old behaviour).
 
-The wording of every instruction and prompt lives in app/prompts.py. Every
-judge answers in the breakage shape of app/breakage_schema.py, and
+The wording of every instruction and prompt lives in versionpilot/prompts.py. Every
+judge answers in the breakage shape of versionpilot/breakage_schema.py, and
 parse_check_upgrade_reply drops findings that do not cite a release-note line
 from the evidence for one of the usage sites.
 """
@@ -28,8 +28,8 @@ from typing import Any, Callable
 
 from packaging.version import InvalidVersion, Version
 
-from app import prompts
-from app.breakage_schema import validate_breakages
+from versionpilot import prompts
+from versionpilot.breakage_schema import validate_breakages
 
 JUDGE_ENV = "VERSIONPILOT_MCP_JUDGE"
 JUDGE_MODES = ("auto", "agent", "server")

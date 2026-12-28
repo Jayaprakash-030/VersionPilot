@@ -9,8 +9,8 @@ from urllib.error import HTTPError
 import pytest
 from packaging.version import Version
 
-from app.analysis import release_notes_fetcher as rnf
-from app.analysis.release_notes_fetcher import (
+from versionpilot.analysis import release_notes_fetcher as rnf
+from versionpilot.analysis.release_notes_fetcher import (
     ReleaseNotesFetcherError,
     _extract_github_repo_url,
     _parse_release_tag,
@@ -21,7 +21,7 @@ from app.analysis.release_notes_fetcher import (
     resolve_pin_lower_bound,
     split_changelog_by_version,
 )
-from app.core.retry import RetryError
+from versionpilot.core.retry import RetryError
 
 FIXTURES = Path(__file__).parent / "fixtures" / "release_notes"
 

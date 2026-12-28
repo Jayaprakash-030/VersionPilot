@@ -4,8 +4,8 @@ The scan reads each `.py` file's syntax tree and finds the lines that use an API
 
 | File | Job |
 |---|---|
-| `app/analysis/deprecated_api_scanner.py` | `DeprecatedAPIScanner`: matches code against rules and returns findings |
-| `app/analysis/variable_tracking.py` | Works out which class a variable holds, so `df.append(...)` can be matched |
+| `versionpilot/analysis/deprecated_api_scanner.py` | `DeprecatedAPIScanner`: matches code against rules and returns findings |
+| `versionpilot/analysis/variable_tracking.py` | Works out which class a variable holds, so `df.append(...)` can be matched |
 
 ## Rules: what the scan looks for
 

@@ -7,8 +7,8 @@ from pathlib import Path
 from typing import Any
 from unittest.mock import patch
 
-from app.agents.report_node import report_node
-from app.agents.state import create_initial_state
+from versionpilot.agents.report_node import report_node
+from versionpilot.agents.state import create_initial_state
 
 
 def _norm(text: str) -> str:
@@ -218,7 +218,7 @@ def evaluate_report(
 
 def evaluate_report_node(state: dict[str, Any]) -> dict[str, Any]:
     """Run report_node (deterministic path) and evaluate groundedness."""
-    with patch("app.agents.report_node.LLMClient.is_available", return_value=False):
+    with patch("versionpilot.agents.report_node.LLMClient.is_available", return_value=False):
         result = report_node(state)
     report = result["final_report"]
     evaluation = evaluate_report(report, state)

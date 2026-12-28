@@ -5,8 +5,8 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from app.tools.tool_registry import ToolRegistry
-from app.tools import tool_registry as tool_registry_module
+from versionpilot.tools.tool_registry import ToolRegistry
+from versionpilot.tools import tool_registry as tool_registry_module
 
 
 # ---------------------------------------------------------------------------
@@ -15,7 +15,7 @@ from app.tools import tool_registry as tool_registry_module
 
 def _make_health_report():
     """Return a minimal fake HealthReport-like object."""
-    from app.core.models import (
+    from versionpilot.core.models import (
         DependencyMetrics,
         HealthReport,
         RepoMetrics,
@@ -48,7 +48,7 @@ class TestRunV1Pipeline:
         registry = ToolRegistry()
         report = _make_health_report()
 
-        with patch("app.tools.tool_registry.run_pipeline", return_value=report):
+        with patch("versionpilot.tools.tool_registry.run_pipeline", return_value=report):
             result = registry.run_v1_pipeline("https://github.com/test/repo")
 
         assert result["status"] == "ok"
@@ -74,7 +74,7 @@ class TestRunV1Pipeline:
             failed_reasons={"github_data_collector": "Repository not found on GitHub: test/repo"},
             permanent_failure=True,
         )
-        with patch("app.tools.tool_registry.run_pipeline", return_value=report):
+        with patch("versionpilot.tools.tool_registry.run_pipeline", return_value=report):
             result = ToolRegistry().run_v1_pipeline("https://github.com/test/repo")
 
         assert result["failed_reasons"] == {
@@ -85,7 +85,7 @@ class TestRunV1Pipeline:
     def test_pipeline_error_returns_error_status(self):
         registry = ToolRegistry()
 
-        with patch("app.tools.tool_registry.run_pipeline", side_effect=Exception("network timeout")):
+        with patch("versionpilot.tools.tool_registry.run_pipeline", side_effect=Exception("network timeout")):
             result = registry.run_v1_pipeline("https://github.com/test/repo")
 
         assert result["status"] == "error"
@@ -95,7 +95,7 @@ class TestRunV1Pipeline:
         registry = ToolRegistry()
         report = _make_health_report()
 
-        with patch("app.tools.tool_registry.run_pipeline", return_value=report) as mock_pipeline:
+        with patch("versionpilot.tools.tool_registry.run_pipeline", return_value=report) as mock_pipeline:
             registry.run_v1_pipeline("https://github.com/test/repo", config_path="config/custom.yaml")
 
         mock_pipeline.assert_called_once_with(
@@ -110,7 +110,7 @@ class TestRunV1Pipeline:
 
 class TestScanDeprecatedApis:
     def _make_finding(self):
-        from app.analysis.deprecated_api_scanner import DeprecatedAPIFinding
+        from versionpilot.analysis.deprecated_api_scanner import DeprecatedAPIFinding
         return DeprecatedAPIFinding(
             package="requests",
             symbol="requests.get",
@@ -128,7 +128,7 @@ class TestScanDeprecatedApis:
         mock_scanner = MagicMock()
         mock_scanner.scan_repository_path.return_value = [finding]
 
-        with patch("app.tools.tool_registry.DeprecatedAPIScanner", return_value=mock_scanner):
+        with patch("versionpilot.tools.tool_registry.DeprecatedAPIScanner", return_value=mock_scanner):
             result = registry.scan_deprecated_apis(
                 "/fake/repo",
                 rules={"requests": {"deprecated_symbols": {"requests.get": {}}}},
@@ -147,7 +147,7 @@ class TestScanDeprecatedApis:
         mock_scanner.scan_repository_path.return_value = []
 
         with patch(
-            "app.tools.tool_registry.DeprecatedAPIScanner",
+            "versionpilot.tools.tool_registry.DeprecatedAPIScanner",
             return_value=mock_scanner,
         ) as scanner_class:
             result = registry.scan_deprecated_apis("/fake/repo", rules=dynamic_rules)
@@ -160,7 +160,7 @@ class TestScanDeprecatedApis:
         mock_scanner = MagicMock()
         mock_scanner.scan_repository_path.return_value = []
 
-        with patch("app.tools.tool_registry.DeprecatedAPIScanner", return_value=mock_scanner):
+        with patch("versionpilot.tools.tool_registry.DeprecatedAPIScanner", return_value=mock_scanner):
             result = registry.scan_deprecated_apis("/fake/repo", rules={})
 
         assert result["status"] == "ok"
@@ -172,7 +172,7 @@ class TestScanDeprecatedApis:
         registry = ToolRegistry()
 
         with patch(
-            "app.tools.tool_registry.DeprecatedAPIScanner",
+            "versionpilot.tools.tool_registry.DeprecatedAPIScanner",
             side_effect=Exception("scan failed"),
         ):
             result = registry.scan_deprecated_apis("/fake/repo", rules={})
@@ -190,7 +190,7 @@ class TestFetchReleaseNotes:
     def test_happy_path_with_notes(self):
         registry = ToolRegistry()
 
-        with patch("app.tools.tool_registry._fetch_release_notes", return_value="## v2.0 - breaking changes"):
+        with patch("versionpilot.tools.tool_registry._fetch_release_notes", return_value="## v2.0 - breaking changes"):
             result = registry.fetch_release_notes("https://github.com/test/repo")
 
         assert result["status"] == "ok"
@@ -200,7 +200,7 @@ class TestFetchReleaseNotes:
     def test_no_notes_returns_empty_string(self):
         registry = ToolRegistry()
 
-        with patch("app.tools.tool_registry._fetch_release_notes", return_value=None):
+        with patch("versionpilot.tools.tool_registry._fetch_release_notes", return_value=None):
             result = registry.fetch_release_notes("https://github.com/test/repo")
 
         assert result["status"] == "ok"
@@ -211,7 +211,7 @@ class TestFetchReleaseNotes:
         registry = ToolRegistry()
 
         with patch(
-            "app.tools.tool_registry._fetch_release_notes",
+            "versionpilot.tools.tool_registry._fetch_release_notes",
             side_effect=Exception("HTTP 500"),
         ):
             result = registry.fetch_release_notes("https://github.com/test/repo")
@@ -243,7 +243,7 @@ class TestAnalyzeChangelog:
         mock_analyzer = MagicMock()
         mock_analyzer.analyze_release_notes.return_value = self._canned_analysis()
 
-        with patch("app.tools.tool_registry.ChangelogAnalyzer", return_value=mock_analyzer):
+        with patch("versionpilot.tools.tool_registry.ChangelogAnalyzer", return_value=mock_analyzer):
             result = registry.analyze_changelog(
                 notes_text="removed old API\ndeprecated method",
                 package_name="requests",
@@ -259,7 +259,7 @@ class TestAnalyzeChangelog:
         registry = ToolRegistry()
 
         with patch(
-            "app.tools.tool_registry.ChangelogAnalyzer",
+            "versionpilot.tools.tool_registry.ChangelogAnalyzer",
             side_effect=Exception("parse error"),
         ):
             result = registry.analyze_changelog("some notes", "mypkg")
@@ -275,7 +275,7 @@ class TestAnalyzeChangelog:
             "finding_count": 0, "severity_counts": {}, "findings": [],
         }
 
-        with patch("app.tools.tool_registry.ChangelogAnalyzer", return_value=mock_analyzer):
+        with patch("versionpilot.tools.tool_registry.ChangelogAnalyzer", return_value=mock_analyzer):
             result = registry.analyze_changelog("notes", "mypkg")
 
         mock_analyzer.analyze_release_notes.assert_called_once_with(
@@ -309,7 +309,7 @@ class TestGenerateMigrationPlan:
         mock_planner = MagicMock()
         mock_planner.generate_plan.return_value = self._canned_plan()
 
-        with patch("app.tools.tool_registry.MigrationPlanner", return_value=mock_planner):
+        with patch("versionpilot.tools.tool_registry.MigrationPlanner", return_value=mock_planner):
             result = registry.generate_migration_plan(
                 deprecated_findings=[{"package": "requests", "symbol": "requests.get",
                                       "file_path": "/repo/main.py", "line": 10,
@@ -327,7 +327,7 @@ class TestGenerateMigrationPlan:
         mock_planner = MagicMock()
         mock_planner.generate_plan.return_value = {"total_steps": 0, "effort_level": "low", "steps": []}
 
-        with patch("app.tools.tool_registry.MigrationPlanner", return_value=mock_planner):
+        with patch("versionpilot.tools.tool_registry.MigrationPlanner", return_value=mock_planner):
             result = registry.generate_migration_plan([], {})
 
         assert result["status"] == "ok"
@@ -337,7 +337,7 @@ class TestGenerateMigrationPlan:
         registry = ToolRegistry()
 
         with patch(
-            "app.tools.tool_registry.MigrationPlanner",
+            "versionpilot.tools.tool_registry.MigrationPlanner",
             side_effect=Exception("planner crashed"),
         ):
             result = registry.generate_migration_plan([], {})
@@ -348,9 +348,9 @@ class TestGenerateMigrationPlan:
 
 class TestListDependencies:
     def test_returns_names_and_versions(self):
-        from app.core.models import DependencySpec
+        from versionpilot.core.models import DependencySpec
         specs = [DependencySpec(name="requests", version="2.31.0"), DependencySpec(name="rich", version=None)]
-        with patch("app.tools.tool_registry.fetch_dependencies", return_value=specs):
+        with patch("versionpilot.tools.tool_registry.fetch_dependencies", return_value=specs):
             result = ToolRegistry().list_dependencies("https://github.com/org/repo")
         assert result == {
             "status": "ok",

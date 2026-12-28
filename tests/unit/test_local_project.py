@@ -4,9 +4,9 @@ from pathlib import Path
 
 from unittest.mock import patch
 
-from app.core import local_project
-from app.core.dependency_parser import DependencyParserError
-from app.core.local_project import (
+from versionpilot.core import local_project
+from versionpilot.core.dependency_parser import DependencyParserError
+from versionpilot.core.local_project import (
     NoDependencyFilesError,
     ProjectPathError,
     find_dependency_files,

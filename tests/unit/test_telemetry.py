@@ -2,11 +2,11 @@ from __future__ import annotations
 
 from unittest.mock import MagicMock, patch
 
-from app.agents.critic_node import critic_node
-from app.agents.graph import with_timing
-from app.agents.llm_client import LLMClient, merge_llm_usage
-from app.agents.report_node import report_node
-from app.agents.state import create_initial_state
+from versionpilot.agents.critic_node import critic_node
+from versionpilot.agents.graph import with_timing
+from versionpilot.agents.llm_client import LLMClient, merge_llm_usage
+from versionpilot.agents.report_node import report_node
+from versionpilot.agents.state import create_initial_state
 
 
 def test_estimate_cost_usd_one_million_tokens_each():
@@ -38,7 +38,7 @@ def test_merge_llm_usage_adds_tokens_once_and_recomputes_cost():
 
 def test_critic_fallback_returns_zero_token_telemetry():
     state = create_initial_state("https://github.com/psf/requests")
-    with patch("app.agents.critic_node.LLMClient.is_available", return_value=False):
+    with patch("versionpilot.agents.critic_node.LLMClient.is_available", return_value=False):
         result = critic_node(state)
 
     telemetry = result["telemetry"]
@@ -57,7 +57,7 @@ def test_report_embeds_telemetry_on_final_report():
         "output_tokens": 0,
         "estimated_cost_usd": 0.0,
     }
-    with patch("app.agents.report_node.LLMClient.is_available", return_value=False):
+    with patch("versionpilot.agents.report_node.LLMClient.is_available", return_value=False):
         result = report_node(state)
 
     assert "telemetry" in result["final_report"]

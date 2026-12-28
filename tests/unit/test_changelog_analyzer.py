@@ -1,6 +1,6 @@
 import unittest
 
-from app.analysis.changelog_analyzer import ChangelogAnalyzer
+from versionpilot.analysis.changelog_analyzer import ChangelogAnalyzer
 
 
 class TestChangelogAnalyzer(unittest.TestCase):

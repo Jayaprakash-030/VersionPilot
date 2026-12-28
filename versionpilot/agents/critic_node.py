@@ -13,17 +13,17 @@ from __future__ import annotations
 
 import json
 
-from app import prompts
-from app.agents.state import VersionPilotState
-from app.agents.llm_client import LLMClient, merge_llm_usage
+from versionpilot import prompts
+from versionpilot.agents.state import VersionPilotState
+from versionpilot.agents.llm_client import LLMClient, merge_llm_usage
 
-# The risk labels the scoring node can produce (see app/core/risk_scoring.py
-# and app/core/pipeline.determine_risk_level), compared in lower case.
+# The risk labels the scoring node can produce (see versionpilot/core/risk_scoring.py
+# and versionpilot/core/pipeline.determine_risk_level), compared in lower case.
 # Scoring already lifts "Low" to "Medium" when there is a critical or high
 # vulnerability, so check 3 below only fires on a scoring bug.
 RISK_LABELS = ("low", "medium", "high", "unknown")
 
-# The wording lives in app/prompts.py with every other prompt.
+# The wording lives in versionpilot/prompts.py with every other prompt.
 _SYSTEM_PROMPT = prompts.CRITIC_SYSTEM
 
 

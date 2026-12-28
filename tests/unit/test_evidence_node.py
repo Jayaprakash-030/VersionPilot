@@ -1,10 +1,10 @@
-"""Tests for app/agents/evidence_node.py"""
+"""Tests for versionpilot/agents/evidence_node.py"""
 from __future__ import annotations
 
 from unittest.mock import patch
 
-from app.agents.evidence_node import evidence_node
-from app.agents.state import create_initial_state
+from versionpilot.agents.evidence_node import evidence_node
+from versionpilot.agents.state import create_initial_state
 
 
 # ---------------------------------------------------------------------------
@@ -61,8 +61,8 @@ _MIGRATION_OK = {"status": "ok", "steps": [{"action": "Replace old_func with new
 
 def test_state_populated_from_pipeline():
     """Evidence node writes repo/dependency/security metrics from V1 pipeline."""
-    with patch("app.agents.evidence_node.ToolRegistry") as MockRegistry, \
-         patch("app.agents.evidence_node.RulesExtractor") as MockExtractor:
+    with patch("versionpilot.agents.evidence_node.ToolRegistry") as MockRegistry, \
+         patch("versionpilot.agents.evidence_node.RulesExtractor") as MockExtractor:
         registry = MockRegistry.return_value
         registry.run_v1_pipeline.return_value = _PIPELINE_OK
         registry.list_dependencies.return_value = _DEP_NAMES_OK
@@ -84,8 +84,8 @@ def test_state_populated_from_pipeline():
 
 def test_provenance_tracked_per_tool():
     """Every tool call appends an entry to provenance."""
-    with patch("app.agents.evidence_node.ToolRegistry") as MockRegistry, \
-         patch("app.agents.evidence_node.RulesExtractor") as MockExtractor:
+    with patch("versionpilot.agents.evidence_node.ToolRegistry") as MockRegistry, \
+         patch("versionpilot.agents.evidence_node.RulesExtractor") as MockExtractor:
         registry = MockRegistry.return_value
         registry.run_v1_pipeline.return_value = _PIPELINE_OK
         registry.list_dependencies.return_value = _DEP_NAMES_OK
@@ -116,8 +116,8 @@ def test_provenance_tracked_per_tool():
 
 def test_failed_tool_recorded_in_failed_steps():
     """When a tool returns status=error, it's added to failed_steps."""
-    with patch("app.agents.evidence_node.ToolRegistry") as MockRegistry, \
-         patch("app.agents.evidence_node.RulesExtractor") as MockExtractor:
+    with patch("versionpilot.agents.evidence_node.ToolRegistry") as MockRegistry, \
+         patch("versionpilot.agents.evidence_node.RulesExtractor") as MockExtractor:
         registry = MockRegistry.return_value
         registry.run_v1_pipeline.return_value = {"status": "error", "error": "network timeout"}
         registry.list_dependencies.return_value = _DEP_NAMES_OK
@@ -134,8 +134,8 @@ def test_failed_tool_recorded_in_failed_steps():
 def test_v1_pipeline_failed_steps_merged():
     """failed_steps reported by V1 pipeline are merged into the node's failed_steps."""
     pipeline_with_failures = {**_PIPELINE_OK, "failed_steps": ["github_data_collector"]}
-    with patch("app.agents.evidence_node.ToolRegistry") as MockRegistry, \
-         patch("app.agents.evidence_node.RulesExtractor") as MockExtractor:
+    with patch("versionpilot.agents.evidence_node.ToolRegistry") as MockRegistry, \
+         patch("versionpilot.agents.evidence_node.RulesExtractor") as MockExtractor:
         registry = MockRegistry.return_value
         registry.run_v1_pipeline.return_value = pipeline_with_failures
         registry.list_dependencies.return_value = _DEP_NAMES_OK
@@ -157,8 +157,8 @@ def test_permanent_failure_and_reasons_carried_into_state():
         "failed_reasons": {"github_data_collector": "Repository not found on GitHub: example/repo"},
         "permanent_failure": True,
     }
-    with patch("app.agents.evidence_node.ToolRegistry") as MockRegistry, \
-         patch("app.agents.evidence_node.RulesExtractor") as MockExtractor:
+    with patch("versionpilot.agents.evidence_node.ToolRegistry") as MockRegistry, \
+         patch("versionpilot.agents.evidence_node.RulesExtractor") as MockExtractor:
         registry = MockRegistry.return_value
         registry.run_v1_pipeline.return_value = pipeline_not_found
         registry.list_dependencies.return_value = _DEP_NAMES_OK
@@ -174,8 +174,8 @@ def test_permanent_failure_and_reasons_carried_into_state():
 
 
 def test_release_notes_failure_reduces_only_migration_completeness():
-    with patch("app.agents.evidence_node.ToolRegistry") as MockRegistry, \
-         patch("app.agents.evidence_node.RulesExtractor"):
+    with patch("versionpilot.agents.evidence_node.ToolRegistry") as MockRegistry, \
+         patch("versionpilot.agents.evidence_node.RulesExtractor"):
         registry = MockRegistry.return_value
         registry.scan_deprecated_apis.return_value = _SCAN_EMPTY
         registry.run_v1_pipeline.return_value = _PIPELINE_OK
@@ -198,8 +198,8 @@ def test_release_notes_failure_reduces_only_migration_completeness():
 
 
 def test_changelog_and_rule_extraction_failures_are_visible():
-    with patch("app.agents.evidence_node.ToolRegistry") as MockRegistry, \
-         patch("app.agents.evidence_node.RulesExtractor") as MockExtractor:
+    with patch("versionpilot.agents.evidence_node.ToolRegistry") as MockRegistry, \
+         patch("versionpilot.agents.evidence_node.RulesExtractor") as MockExtractor:
         registry = MockRegistry.return_value
         registry.run_v1_pipeline.return_value = _PIPELINE_OK
         registry.list_dependencies.return_value = {
@@ -226,8 +226,8 @@ def test_changelog_and_rule_extraction_failures_are_visible():
 
 def test_deprecated_scan_skipped_when_no_repo_path():
     """scan_deprecated_apis must not be called when repo_path is empty."""
-    with patch("app.agents.evidence_node.ToolRegistry") as MockRegistry, \
-         patch("app.agents.evidence_node.RulesExtractor") as MockExtractor:
+    with patch("versionpilot.agents.evidence_node.ToolRegistry") as MockRegistry, \
+         patch("versionpilot.agents.evidence_node.RulesExtractor") as MockExtractor:
         registry = MockRegistry.return_value
         registry.run_v1_pipeline.return_value = _PIPELINE_OK
         registry.list_dependencies.return_value = _DEP_NAMES_OK
@@ -244,8 +244,8 @@ def test_deprecated_scan_skipped_when_no_repo_path():
 
 def test_deprecated_scan_runs_when_repo_path_provided():
     """scan_deprecated_apis is called when repo_path is set."""
-    with patch("app.agents.evidence_node.ToolRegistry") as MockRegistry, \
-         patch("app.agents.evidence_node.RulesExtractor") as MockExtractor:
+    with patch("versionpilot.agents.evidence_node.ToolRegistry") as MockRegistry, \
+         patch("versionpilot.agents.evidence_node.RulesExtractor") as MockExtractor:
         registry = MockRegistry.return_value
         registry.run_v1_pipeline.return_value = _PIPELINE_OK
         registry.list_dependencies.return_value = _DEP_NAMES_OK
@@ -263,8 +263,8 @@ def test_deprecated_scan_runs_when_repo_path_provided():
 
 def test_deprecated_scan_failure_recorded():
     """scan_deprecated_apis error is recorded in failed_steps."""
-    with patch("app.agents.evidence_node.ToolRegistry") as MockRegistry, \
-         patch("app.agents.evidence_node.RulesExtractor") as MockExtractor:
+    with patch("versionpilot.agents.evidence_node.ToolRegistry") as MockRegistry, \
+         patch("versionpilot.agents.evidence_node.RulesExtractor") as MockExtractor:
         registry = MockRegistry.return_value
         registry.run_v1_pipeline.return_value = _PIPELINE_OK
         registry.list_dependencies.return_value = _DEP_NAMES_OK
@@ -288,8 +288,8 @@ def test_llm_rules_passed_to_scan_deprecated_apis():
     extracted_rules = {"requests": {"deprecated_symbols": {"requests.compat": {"replacement": "", "severity": "high", "note": "removed"}}}}
     dynamic_scan_result = {**_SCAN_OK, "rules_source": "dynamic"}
 
-    with patch("app.agents.evidence_node.ToolRegistry") as MockRegistry, \
-         patch("app.agents.evidence_node.RulesExtractor") as MockExtractor:
+    with patch("versionpilot.agents.evidence_node.ToolRegistry") as MockRegistry, \
+         patch("versionpilot.agents.evidence_node.RulesExtractor") as MockExtractor:
         registry = MockRegistry.return_value
         registry.run_v1_pipeline.return_value = _PIPELINE_OK
         registry.list_dependencies.return_value = {
@@ -319,8 +319,8 @@ def test_no_llm_rules_does_not_use_static_stub():
     """When no rules are extracted, scan with empty rules — not the stub JSON."""
     empty_scan_result = {**_SCAN_OK, "rules_source": "no_rules_extracted", "findings": []}
 
-    with patch("app.agents.evidence_node.ToolRegistry") as MockRegistry, \
-         patch("app.agents.evidence_node.RulesExtractor") as MockExtractor:
+    with patch("versionpilot.agents.evidence_node.ToolRegistry") as MockRegistry, \
+         patch("versionpilot.agents.evidence_node.RulesExtractor") as MockExtractor:
         registry = MockRegistry.return_value
         registry.run_v1_pipeline.return_value = _PIPELINE_OK
         registry.list_dependencies.return_value = _DEP_NAMES_OK
@@ -348,8 +348,8 @@ def test_no_llm_rules_does_not_use_static_stub():
 
 def test_agent_trace_updated():
     """Evidence node appends its completion entry to agent_trace."""
-    with patch("app.agents.evidence_node.ToolRegistry") as MockRegistry, \
-         patch("app.agents.evidence_node.RulesExtractor") as MockExtractor:
+    with patch("versionpilot.agents.evidence_node.ToolRegistry") as MockRegistry, \
+         patch("versionpilot.agents.evidence_node.RulesExtractor") as MockExtractor:
         registry = MockRegistry.return_value
         registry.run_v1_pipeline.return_value = _PIPELINE_OK
         registry.list_dependencies.return_value = _DEP_NAMES_OK
@@ -366,8 +366,8 @@ def test_agent_trace_updated():
 
 
 def test_up_to_date_and_no_notes_do_not_count_as_migration_failures():
-    with patch("app.agents.evidence_node.ToolRegistry") as MockRegistry, \
-         patch("app.agents.evidence_node.RulesExtractor"):
+    with patch("versionpilot.agents.evidence_node.ToolRegistry") as MockRegistry, \
+         patch("versionpilot.agents.evidence_node.RulesExtractor"):
         registry = MockRegistry.return_value
         registry.scan_deprecated_apis.return_value = _SCAN_EMPTY
         registry.run_v1_pipeline.return_value = _PIPELINE_OK
@@ -407,9 +407,9 @@ def test_up_to_date_and_no_notes_do_not_count_as_migration_failures():
 
 
 def test_migration_filter_updates_plan_and_provenance():
-    with patch("app.agents.evidence_node.ToolRegistry") as MockRegistry, \
-         patch("app.agents.evidence_node.RulesExtractor") as MockExtractor, \
-         patch("app.agents.evidence_node.filter_migration_plan") as mock_filter:
+    with patch("versionpilot.agents.evidence_node.ToolRegistry") as MockRegistry, \
+         patch("versionpilot.agents.evidence_node.RulesExtractor") as MockExtractor, \
+         patch("versionpilot.agents.evidence_node.filter_migration_plan") as mock_filter:
         registry = MockRegistry.return_value
         registry.scan_deprecated_apis.return_value = _SCAN_EMPTY
         registry.run_v1_pipeline.return_value = _PIPELINE_OK
@@ -480,9 +480,9 @@ def test_migration_filter_error_uses_fallback_plan_and_marks_migration_failure()
             }
         ],
     }
-    with patch("app.agents.evidence_node.ToolRegistry") as MockRegistry, \
-         patch("app.agents.evidence_node.RulesExtractor") as MockExtractor, \
-         patch("app.agents.evidence_node.filter_migration_plan") as mock_filter:
+    with patch("versionpilot.agents.evidence_node.ToolRegistry") as MockRegistry, \
+         patch("versionpilot.agents.evidence_node.RulesExtractor") as MockExtractor, \
+         patch("versionpilot.agents.evidence_node.filter_migration_plan") as mock_filter:
         registry = MockRegistry.return_value
         registry.scan_deprecated_apis.return_value = _SCAN_EMPTY
         registry.run_v1_pipeline.return_value = _PIPELINE_OK
@@ -508,9 +508,9 @@ def test_migration_filter_error_uses_fallback_plan_and_marks_migration_failure()
 
 def test_rules_extraction_crash_only_costs_that_package():
     """A malformed LLM reply that makes the extractor raise is recorded and the run goes on."""
-    with patch("app.agents.evidence_node.ToolRegistry") as MockRegistry, \
-         patch("app.agents.evidence_node.RulesExtractor") as MockExtractor, \
-         patch("app.agents.evidence_node.shutil.rmtree"):
+    with patch("versionpilot.agents.evidence_node.ToolRegistry") as MockRegistry, \
+         patch("versionpilot.agents.evidence_node.RulesExtractor") as MockExtractor, \
+         patch("versionpilot.agents.evidence_node.shutil.rmtree"):
         registry = MockRegistry.return_value
         registry.run_v1_pipeline.return_value = _PIPELINE_OK
         registry.list_dependencies.return_value = _DEP_NAMES_OK
@@ -542,8 +542,8 @@ def test_partial_rule_extraction_keeps_rules_and_records_warning():
     warning = "Some deprecated or removed names may be missing: the AI's answer was cut off."
     rules = {"requests": {"deprecated_symbols": {"requests.old": {
         "replacement": "", "severity": "high", "note": ""}}}}
-    with patch("app.agents.evidence_node.ToolRegistry") as MockRegistry, \
-         patch("app.agents.evidence_node.RulesExtractor") as MockExtractor:
+    with patch("versionpilot.agents.evidence_node.ToolRegistry") as MockRegistry, \
+         patch("versionpilot.agents.evidence_node.RulesExtractor") as MockExtractor:
         registry = MockRegistry.return_value
         registry.run_v1_pipeline.return_value = _PIPELINE_OK
         registry.list_dependencies.return_value = {

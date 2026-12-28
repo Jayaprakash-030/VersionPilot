@@ -133,7 +133,7 @@ These runs cost money, so they are built to be stopped and continued:
 - `--fresh` drops the saved results and pays for every case again. Results from another model or another version of the code are refused, not mixed in.
 - The run stops after two cases in a row with no answer from the AI.
 - `llm_rules` marks a case `notes_failed` and doesn't ask the AI when GitHub refuses the release notes. Without the notes there is nothing for it to read. Run the command again later to retry those cases.
-- Each row records the model, the tokens and an estimated cost. The prices are a small table in `app/agents/llm_client.py`; for a model that isn't in it the cost shows as unknown, unless you set `VERSIONPILOT_LLM_INPUT_USD_PER_1M` and `VERSIONPILOT_LLM_OUTPUT_USD_PER_1M`.
+- Each row records the model, the tokens and an estimated cost. The prices are a small table in `versionpilot/agents/llm_client.py`; for a model that isn't in it the cost shows as unknown, unless you set `VERSIONPILOT_LLM_INPUT_USD_PER_1M` and `VERSIONPILOT_LLM_OUTPUT_USD_PER_1M`.
 
 `plain_ai` is by far the larger run: about 700 questions holding 35 million characters of code. `llm_rules` sends at most 8 questions of 6,500 characters per case.
 
@@ -153,4 +153,4 @@ For each case:
 
 The `plain_ai` baseline is scored exactly the same way.
 
-Every result row records `PROMPTS_VERSION` and the last commit that changed `app/`, so a change to the prompts or the code can be compared with earlier runs on the same cases. Update `results/RESULTS.md` when a change moves the score, and say what got worse as well as what got better.
+Every result row records `PROMPTS_VERSION` and the last commit that changed `versionpilot/`, so a change to the prompts or the code can be compared with earlier runs on the same cases. Update `results/RESULTS.md` when a change moves the score, and say what got worse as well as what got better.

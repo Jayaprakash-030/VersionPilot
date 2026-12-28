@@ -6,7 +6,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from app.agents.llm_client import (
+from versionpilot.agents.llm_client import (
     ANTHROPIC_MESSAGES_URL,
     LLMClient,
     ask_llm,
@@ -16,7 +16,7 @@ from app.agents.llm_client import (
 
 def _make_client(model: str | None = None) -> tuple[LLMClient, MagicMock]:
     """Return an LLMClient with the underlying OpenAI client mocked."""
-    with patch("app.agents.llm_client.OpenAI") as mock_openai:
+    with patch("versionpilot.agents.llm_client.OpenAI") as mock_openai:
         client = LLMClient(model=model)
     mock_client = mock_openai.return_value
     client.client = mock_client
@@ -111,7 +111,7 @@ def test_call_retries_on_transient_error_then_succeeds():
         _mock_response("recovered"),
     ]
 
-    with patch("app.agents.llm_client.time.sleep"):
+    with patch("versionpilot.agents.llm_client.time.sleep"):
         result = client.call("sys", "user")
 
     assert result == "recovered"
@@ -122,7 +122,7 @@ def test_call_raises_after_max_retries():
     client, mock_openai = _make_client()
     mock_openai.responses.create.side_effect = RuntimeError("always fails")
 
-    with patch("app.agents.llm_client.time.sleep"):
+    with patch("versionpilot.agents.llm_client.time.sleep"):
         with pytest.raises(RuntimeError, match="OpenAI call failed"):
             client.call("sys", "user")
 
@@ -234,7 +234,7 @@ def test_anthropic_call_sends_messages_request_and_reads_text():
         "usage": {"input_tokens": 7, "output_tokens": 3},
     }
     with patch(
-        "app.agents.llm_client.urllib.request.urlopen",
+        "versionpilot.agents.llm_client.urllib.request.urlopen",
         return_value=_FakeHTTPResponse(payload),
     ) as mock_urlopen:
         result = client.call("my-system", "my-user", max_tokens=64)
@@ -257,9 +257,9 @@ def test_anthropic_call_raises_with_provider_name_after_retries():
     with patch.dict(os.environ, _llm_env(ANTHROPIC_API_KEY="a-key"), clear=True):
         client = LLMClient()
     with patch(
-        "app.agents.llm_client.urllib.request.urlopen",
+        "versionpilot.agents.llm_client.urllib.request.urlopen",
         side_effect=OSError("network down"),
-    ), patch("app.agents.llm_client.time.sleep"):
+    ), patch("versionpilot.agents.llm_client.time.sleep"):
         with pytest.raises(RuntimeError, match="Anthropic call failed"):
             client.call("sys", "user")
 
@@ -297,12 +297,12 @@ def test_ask_llm_returns_none_without_a_key():
 def test_ask_llm_returns_none_when_the_call_fails():
     with patch.dict(os.environ, _llm_env(OPENAI_API_KEY="k"), clear=True), patch.object(
         LLMClient, "call", side_effect=RuntimeError("boom")
-    ), patch("app.agents.llm_client.OpenAI"):
+    ), patch("versionpilot.agents.llm_client.OpenAI"):
         assert ask_llm("sys", "user") is None
 
 
 def test_ask_llm_returns_the_reply():
     with patch.dict(os.environ, _llm_env(OPENAI_API_KEY="k"), clear=True), patch.object(
         LLMClient, "call", return_value="answer"
-    ), patch("app.agents.llm_client.OpenAI"):
+    ), patch("versionpilot.agents.llm_client.OpenAI"):
         assert ask_llm("sys", "user") == "answer"

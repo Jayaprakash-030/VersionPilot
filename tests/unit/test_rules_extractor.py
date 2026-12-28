@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 from unittest.mock import MagicMock, patch
 
-from app.tools.rules_extractor import RulesExtractor, _SYSTEM_PROMPT
+from versionpilot.tools.rules_extractor import RulesExtractor, _SYSTEM_PROMPT
 
 
 def _mock_llm(response_text: str) -> MagicMock:
@@ -40,7 +40,7 @@ def test_extract_rules_returns_list_from_llm():
 
 
 def test_extract_rules_returns_empty_when_llm_unavailable():
-    with patch("app.tools.rules_extractor.LLMClient.is_available", return_value=False):
+    with patch("versionpilot.tools.rules_extractor.LLMClient.is_available", return_value=False):
         extractor = RulesExtractor(llm_client=None)
     result = extractor.extract_rules("flask", "Flask 1.0 removed flask.ext")
     assert result == []
@@ -146,7 +146,7 @@ def test_build_rules_dict_with_only_bad_items_is_empty():
 
 
 def test_cleaned_rules_scan_without_crashing(tmp_path):
-    from app.analysis.deprecated_api_scanner import DeprecatedAPIScanner
+    from versionpilot.analysis.deprecated_api_scanner import DeprecatedAPIScanner
 
     (tmp_path / "app.py").write_text("import flask\nflask.Markup('x')\n", encoding="utf-8")
     reply = json.dumps([{"symbol": 3}, {"symbol": "flask.Markup"}])

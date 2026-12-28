@@ -109,9 +109,9 @@ In MCP mode, the tools return an evidence pack and the editor's own AI does
 the judging, through MCP sampling when the editor supports it. VersionPilot's
 own key is only used there when `VERSIONPILOT_MCP_JUDGE=server`.
 
-All prompts and judging instructions live in `app/prompts.py`, versioned by
+All prompts and judging instructions live in `versionpilot/prompts.py`, versioned by
 `PROMPTS_VERSION`, which results carry as `prompts_version`. Every breakage
-judgment uses one answer shape (`app/breakage_schema.py`), and findings that
+judgment uses one answer shape (`versionpilot/breakage_schema.py`), and findings that
 do not cite a release-note line from the evidence are dropped.
 
 LLM outputs are constrained by schema checks, deterministic fallbacks, and

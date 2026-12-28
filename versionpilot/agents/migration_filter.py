@@ -13,11 +13,11 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from app import prompts
-from app.prompts import untrusted_block
-from app.agents.llm_client import LLMClient, merge_llm_usage
+from versionpilot import prompts
+from versionpilot.prompts import untrusted_block
+from versionpilot.agents.llm_client import LLMClient, merge_llm_usage
 
-# The wording lives in app/prompts.py with every other prompt.
+# The wording lives in versionpilot/prompts.py with every other prompt.
 _SYSTEM_PROMPT = prompts.MIGRATION_FILTER_SYSTEM
 
 

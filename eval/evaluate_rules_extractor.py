@@ -6,7 +6,7 @@ from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 
-from app.tools.rules_extractor import RulesExtractor
+from versionpilot.tools.rules_extractor import RulesExtractor
 
 RuleKey = str
 

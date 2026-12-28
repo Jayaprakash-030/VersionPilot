@@ -8,7 +8,7 @@ evidence ──► scoring ──► critic ──► report
    └─────── recovery ◄──────┘   only when a retry could help, at most twice
 ```
 
-| File in `app/agents/` | Job |
+| File in `versionpilot/agents/` | Job |
 |---|---|
 | `graph.py` | Wires the steps, decides on retries, times each step. `run_graph` is the entry point |
 | `state.py` | `VersionPilotState`, the shared dictionary, and `create_initial_state` |
@@ -20,7 +20,7 @@ evidence ──► scoring ──► critic ──► report
 | `migration_filter.py` | Drops noisy migration steps, with the LLM |
 | `llm_client.py` | See [prompts and the LLM client](prompts-and-llm.md) |
 
-Two helpers sit outside the folder: `app/tools/tool_registry.py` (wraps the other modules so none can raise) and `app/analysis/migration_planner.py` (builds the plan).
+Two helpers sit outside the folder: `versionpilot/tools/tool_registry.py` (wraps the other modules so none can raise) and `versionpilot/analysis/migration_planner.py` (builds the plan).
 
 Each step reads the state and returns only the keys it changed. Only four places use the LLM: rule extraction, the migration filter, the critic and the report. The critic, the filter and the report fall back to plain code without a key, and rule extraction returns no rules, so a run always finishes.
 

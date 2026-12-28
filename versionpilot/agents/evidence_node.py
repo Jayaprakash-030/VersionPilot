@@ -15,12 +15,12 @@ from __future__ import annotations
 import shutil
 from datetime import datetime, timezone
 
-from app.agents.migration_filter import filter_migration_plan
-from app.agents.state import VersionPilotState
-from app.agents.llm_client import merge_llm_usage
-from app.analysis.api_diff import merge_rules
-from app.tools.rules_extractor import RulesExtractor
-from app.tools.tool_registry import ToolRegistry
+from versionpilot.agents.migration_filter import filter_migration_plan
+from versionpilot.agents.state import VersionPilotState
+from versionpilot.agents.llm_client import merge_llm_usage
+from versionpilot.analysis.api_diff import merge_rules
+from versionpilot.tools.rules_extractor import RulesExtractor
+from versionpilot.tools.tool_registry import ToolRegistry
 
 
 # Most packages compared per run, so a project with many dependencies does
