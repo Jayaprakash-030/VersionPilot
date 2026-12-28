@@ -129,6 +129,10 @@ class LLMClient:
         MAX_RETRY_WAIT: Longest wait, in seconds, a provider may ask for
             before the next try. A longer one ends the call.
         REQUEST_TIMEOUT: Seconds to wait for one Anthropic or Gemini HTTP reply.
+        OPENAI_REASONING_EFFORT: Reasoning setting sent for these OpenAI
+            models. Reasoning tokens count towards max_tokens, so a model that
+            reasons by default could use up a small limit before it answers.
+            Other models get no setting, because some refuse "none".
         PRICES_USD_PER_1M: Assumed (input, output) price in US dollars per
             million tokens for models whose price is known.
         INPUT_USD_PER_1M: Input price of DEFAULT_MODEL, kept for older callers.
@@ -144,9 +148,9 @@ class LLMClient:
         total_cost_usd: Estimated US dollar cost of all calls by this instance.
     """
 
-    DEFAULT_MODEL = "gpt-5.4-nano"
+    DEFAULT_MODEL = "gpt-6-luna"
     DEFAULT_MODELS = {
-        "openai": "gpt-5.4-nano",
+        "openai": "gpt-6-luna",
         "anthropic": "claude-haiku-5-5",
         "gemini": "gemini-3.5-flash-lite",
     }
@@ -154,7 +158,9 @@ class LLMClient:
     RETRY_BASE_DELAY = 1.0  # seconds
     MAX_RETRY_WAIT = 90.0  # seconds
     REQUEST_TIMEOUT = 60.0  # seconds
+    OPENAI_REASONING_EFFORT = {"gpt-6-luna": "none"}
     PRICES_USD_PER_1M = {
+        "gpt-6-luna": (0.10, 0.50),
         "gpt-5.4-nano": (0.20, 1.25),
         "gemini-3.5-flash-lite": (0.30, 2.50),
     }
@@ -256,11 +262,14 @@ class LLMClient:
         self, system_prompt: str, user_prompt: str, max_tokens: int
     ) -> tuple[str, int, int]:
         """Make one request to the OpenAI Responses API and return (text, input tokens, output tokens)."""
+        effort = self.OPENAI_REASONING_EFFORT.get(self.model)
+        options = {"reasoning": {"effort": effort}} if effort else {}
         response = self.client.responses.create(
             model=self.model,
             instructions=system_prompt,
             input=user_prompt,
             max_output_tokens=max_tokens,
+            **options,
         )
         usage = getattr(response, "usage", None)
         input_tokens = int(getattr(usage, "input_tokens", 0) or 0) if usage else 0
@@ -400,14 +409,19 @@ class LLMClient:
         """Get the reply text out of an OpenAI response.
 
         Uses the response's ready-made output_text when it has one; otherwise
-        joins every text piece found in its output items.
+        joins every text piece found in its output items. gpt-6-luna sometimes
+        puts working notes in a separate "commentary" message before the
+        answer. output_text joins the two, which breaks a JSON answer, so
+        those notes are left out.
         """
+        items = list(getattr(response, "output", None) or [])
+        answer_items = [i for i in items if getattr(i, "phase", None) != "commentary"]
         output_text = getattr(response, "output_text", None)
-        if isinstance(output_text, str):
+        if isinstance(output_text, str) and len(answer_items) == len(items):
             return output_text
 
         output_parts: list[str] = []
-        for item in getattr(response, "output", []) or []:
+        for item in answer_items:
             for content in getattr(item, "content", []) or []:
                 text = getattr(content, "text", None)
                 if isinstance(text, str):

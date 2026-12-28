@@ -30,7 +30,12 @@ Every prompt is in one file, and every call that uses VersionPilot's own key goe
 5. **Retry:** 3 tries, waiting 1 then 2 seconds. For Gemini it waits longer when Google asks for it (up to `MAX_RETRY_WAIT`), and stops at once on an error that won't pass: a wrong key, no credit left, or a used-up daily limit. Then it raises `RuntimeError`, and each caller uses its fallback.
 6. **Count:** tokens and estimated cost are added up per client. `merge_llm_usage` adds them to the run's `telemetry`; call it once per client, after its last call, or tokens are counted twice.
 
-Only the default OpenAI and Gemini models have a built-in price. For others, set `VERSIONPILOT_LLM_INPUT_USD_PER_1M` and `VERSIONPILOT_LLM_OUTPUT_USD_PER_1M`, or the cost shows as 0.
+Only the default OpenAI and Gemini models, and `gpt-5.4-nano`, have a built-in price. For others, set `VERSIONPILOT_LLM_INPUT_USD_PER_1M` and `VERSIONPILOT_LLM_OUTPUT_USD_PER_1M`, or the cost shows as 0.
+
+For OpenAI:
+
+- `gpt-6-luna` reasons before it answers unless told not to, and that counts towards `max_tokens`. The critic's limit is 256 tokens, so it could end with no answer. `OPENAI_REASONING_EFFORT` turns it off for this model. A model set with `VERSIONPILOT_LLM_MODEL` gets no such setting, because some refuse it.
+- `gpt-6-luna` sometimes sends working notes as a separate message, marked `commentary`, next to the answer. `_extract_text` leaves them out.
 
 For Gemini:
 

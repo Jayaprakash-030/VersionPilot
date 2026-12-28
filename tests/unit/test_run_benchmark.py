@@ -83,9 +83,9 @@ def test_ai_modes_record_findings_model_tokens_and_cost(bench, capsys, mode, rep
     row = bench.rows()["one"]
     assert row["status"] == "ok" and row["ai_status"] == "ok"
     assert [(f["file"], f["line"]) for f in row["findings"]] == [("app.py", 3)]
-    assert (row["provider"], row["model"]) == ("openai", "gpt-5.4-nano")
+    assert (row["provider"], row["model"]) == ("openai", "gpt-6-luna")
     assert row["ai_usage"]["input_tokens"] == 1000 and row["ai_usage"]["output_tokens"] == 100
-    assert row["ai_usage"]["estimated_cost_usd"] == pytest.approx(0.000325)
+    assert row["ai_usage"]["estimated_cost_usd"] == pytest.approx(0.00015)
     assert "3,000 input + 300 output tokens, about $" in capsys.readouterr().out
 
 
@@ -203,7 +203,7 @@ def test_bad_key_stops_before_any_case(bench, monkeypatch, capsys):
     monkeypatch.setattr(runner.LLMClient, "call", refuse)
     with pytest.raises(SystemExit, match="401"):
         bench.run("plain_ai")
-    assert capsys.readouterr().out == "AI: openai, gpt-5.4-nano\n"
+    assert capsys.readouterr().out == "AI: openai, gpt-6-luna\n"
 
 
 def test_cut_off_plain_ai_answer_keeps_what_was_complete(bench):
@@ -229,7 +229,7 @@ def test_scorer_reports_the_model_cost_and_cases_left_out(bench):
     bench.run("llm_rules")
     raw = scorer.load_raw(bench.output)
     report = scorer.build_report([_case("one"), _case("two"), _case("three"), _case("four")], raw, {})
-    assert report["meta"]["model"] == "gpt-5.4-nano"
+    assert report["meta"]["model"] == "gpt-6-luna"
     assert report["ai_usage"]["input_tokens"] == 2000
     assert [c["case_id"] for c in report["cases_failed"]] == ["two"]
     assert report["cases_missing"] == ["four"]

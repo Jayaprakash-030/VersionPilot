@@ -72,6 +72,7 @@ It checks the registry, checks the saved reports for rules extraction, migration
 - It fails in a fresh clone, because the saved reports (`eval/*_report.json`) are git-ignored. Create them first with the `--output` commands in [EVAL_REPORT.md](../../eval/EVAL_REPORT.md). Two of the three need an LLM key. For rules extraction add `--runs-per-fixture 3`, since the gate expects 48 runs.
 - It doesn't check the weights themselves. After changing them, also run `python -m eval.evaluate_scoring`.
 - The expected values are written into `pipelines/promote_model.py`, so approving a new baseline means updating them there, in the registry and in the model card.
+- The registry names the model the approved evaluations ran on, `gpt-5.4-nano`. The OpenAI default is now `gpt-6-luna`; rerun the two evaluations that need a key on it before putting it in the registry.
 
 ## Not built yet
 

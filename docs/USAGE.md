@@ -52,7 +52,7 @@ VersionPilot works with OpenAI (through the Responses API), Anthropic (through t
 
 | Provider | Default model |
 |---|---|
-| `openai` | `gpt-5.4-nano` |
+| `openai` | `gpt-6-luna` |
 | `anthropic` | `claude-haiku-5-5` |
 | `gemini` | `gemini-3.5-flash-lite` |
 

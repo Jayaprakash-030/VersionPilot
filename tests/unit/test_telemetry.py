@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 from versionpilot.agents.critic_node import critic_node
 from versionpilot.agents.graph import with_timing
 from versionpilot.agents.llm_client import LLMClient, merge_llm_usage
@@ -10,15 +12,15 @@ from versionpilot.agents.state import create_initial_state
 
 
 def test_estimate_cost_usd_one_million_tokens_each():
-    assert LLMClient.estimate_cost_usd(1_000_000, 1_000_000) == 1.45
+    assert LLMClient.estimate_cost_usd(1_000_000, 1_000_000) == pytest.approx(0.60)
 
 
 def test_merge_llm_usage_adds_tokens_once_and_recomputes_cost():
     llm = MagicMock()
     llm.total_input_tokens = 1_000
     llm.total_output_tokens = 500
-    llm.last_model_used = "gpt-5.4-nano"
-    llm.model = "gpt-5.4-nano"
+    llm.last_model_used = "gpt-6-luna"
+    llm.model = "gpt-6-luna"
 
     telemetry = merge_llm_usage(
         {
@@ -32,7 +34,7 @@ def test_merge_llm_usage_adds_tokens_once_and_recomputes_cost():
 
     assert telemetry["input_tokens"] == 3_000
     assert telemetry["output_tokens"] == 600
-    assert telemetry["model"] == "gpt-5.4-nano"
+    assert telemetry["model"] == "gpt-6-luna"
     assert telemetry["estimated_cost_usd"] == LLMClient.estimate_cost_usd(3_000, 600)
 
 

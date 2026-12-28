@@ -7,6 +7,7 @@ import urllib.error
 from unittest.mock import MagicMock, patch
 
 import pytest
+from openai.types.responses import Response
 
 from versionpilot.agents.llm_client import (
     ANTHROPIC_MESSAGES_URL,
@@ -37,6 +38,18 @@ def _mock_response(
     return response
 
 
+def _openai_message(text: str, phase: str) -> dict:
+    """One message item of a Responses API answer."""
+    return {
+        "id": f"msg_{phase}",
+        "type": "message",
+        "role": "assistant",
+        "status": "completed",
+        "phase": phase,
+        "content": [{"type": "output_text", "text": text, "annotations": []}],
+    }
+
+
 def test_is_available_returns_true_when_openai_key_set():
     with patch.dict(os.environ, {"OPENAI_API_KEY": "test-key"}):
         assert LLMClient.is_available() is True
@@ -47,10 +60,10 @@ def test_is_available_returns_false_when_openai_key_missing():
         assert LLMClient.is_available() is False
 
 
-def test_default_model_is_gpt_54_nano():
+def test_default_model_is_gpt_6_luna():
     client, _ = _make_client()
 
-    assert client.model == "gpt-5.4-nano"
+    assert client.model == "gpt-6-luna"
 
 
 def test_model_can_be_overridden_by_constructor():
@@ -102,7 +115,38 @@ def test_call_passes_expected_responses_api_params():
         instructions="my-system",
         input="my-user",
         max_output_tokens=512,
+        reasoning={"effort": "none"},
     )
+
+
+def test_other_openai_models_get_no_reasoning_setting():
+    client, mock_openai = _make_client(model="gpt-5.4-mini")
+    mock_openai.responses.create.return_value = _mock_response("ok")
+
+    client.call("sys", "user")
+
+    assert "reasoning" not in mock_openai.responses.create.call_args.kwargs
+
+
+def test_openai_working_notes_are_left_out_of_the_answer():
+    client, mock_openai = _make_client()
+    mock_openai.responses.create.return_value = Response.model_validate(
+        {
+            "id": "resp_1",
+            "created_at": 0,
+            "model": "gpt-6-luna",
+            "object": "response",
+            "parallel_tool_calls": False,
+            "tool_choice": "auto",
+            "tools": [],
+            "output": [
+                _openai_message("Checking the notes first.", phase="commentary"),
+                _openai_message('{"passed": true}', phase="final_answer"),
+            ],
+        }
+    )
+
+    assert client.call("sys", "user") == '{"passed": true}'
 
 
 def test_call_retries_on_transient_error_then_succeeds():
@@ -431,8 +475,8 @@ def test_last_call_cost_is_per_call_and_total_cost_is_running():
     client.call("sys", "first")
     client.call("sys", "second")
 
-    assert client.last_call_cost_usd == pytest.approx(0.20)
-    assert client.total_cost_usd == pytest.approx(0.40)
+    assert client.last_call_cost_usd == pytest.approx(0.10)
+    assert client.total_cost_usd == pytest.approx(0.20)
 
 
 def test_unknown_model_price_is_zero_unless_env_sets_it():
