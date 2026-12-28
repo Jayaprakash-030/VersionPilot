@@ -37,7 +37,7 @@ Set `GITHUB_TOKEN` for checks that read GitHub. Everything else is optional.
 | Mode | What it does | Needs an AI key? |
 |---|---|---|
 | Basic (`versionpilot <folder or GitHub URL>`) | Scores dependencies on activity, outdated versions and known vulnerabilities; with `--api-diff`, lists the breaking lines in a local folder | No |
-| Agent (`--mode agent`) | Collects all the evidence, scores it, checks its own result and writes a report with migration steps | Optional (OpenAI or Anthropic); without one it uses fixed rules and a template |
+| Agent (`--mode agent`) | Collects all the evidence, scores it, checks its own result and writes a report with migration steps | Optional (OpenAI, Anthropic or Gemini); without one it uses fixed rules and a template |
 | MCP server (`versionpilot-mcp`) | Tools for Claude Code or Cursor; your editor's own AI judges what breaks | No |
 
 Add the MCP server to Claude Code:

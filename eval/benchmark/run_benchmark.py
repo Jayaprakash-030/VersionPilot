@@ -13,7 +13,8 @@ Modes:
   Findings carry certainty "confirmed", "possible" or "notes_hint".
 - llm_rules: the no_key findings plus VersionPilot's LLM rules extraction
   from the release notes. Needs a key in the environment
-  (VERSIONPILOT_LLM_API_KEY, OPENAI_API_KEY or ANTHROPIC_API_KEY).
+  (VERSIONPILOT_LLM_API_KEY, OPENAI_API_KEY, ANTHROPIC_API_KEY or
+  GEMINI_API_KEY).
 - plain_ai: the baseline. A plain model is shown the project's files that
   import the package and asked which lines break. Needs a key the same way.
 
@@ -88,7 +89,7 @@ DEFAULT_CACHE_DIR = Path(
     os.environ.get("VERSIONPILOT_BENCH_CACHE", Path.home() / ".cache" / "versionpilot-bench")
 )
 MODES = ("no_key", "llm_rules", "plain_ai")
-KEY_VARS = ("VERSIONPILOT_LLM_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY")
+KEY_VARS = ("VERSIONPILOT_LLM_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GEMINI_API_KEY")
 CERTAINTY_RANK = {"confirmed": 3, "possible": 2, "notes_hint": 1}
 # Two cases in a row with no answer from the AI means a spent limit or an
 # outage, so the run stops instead of failing every case that is left.
@@ -278,7 +279,8 @@ def dedupe(findings: list[dict[str, Any]]) -> list[dict[str, Any]]:
 def require_ai(mode: str) -> dict[str, str]:
     """Check that an AI run can work before any case starts, and return the provider and model it will use.
 
-    Sends one tiny question, so a wrong key, a wrong model name or an
+    Prints the provider and model before anything is sent, so a run on the
+    wrong one can be stopped. Then sends one tiny question, so a wrong key, a wrong model name or an
     account with no credit stops the run here with the provider's own message.
 
     Raises:
@@ -287,7 +289,7 @@ def require_ai(mode: str) -> dict[str, str]:
     if not LLMClient.is_available():
         raise SystemExit(
             "This mode needs an AI key in the environment: set VERSIONPILOT_LLM_API_KEY "
-            "(with VERSIONPILOT_LLM_PROVIDER) or OPENAI_API_KEY / ANTHROPIC_API_KEY."
+            "(with VERSIONPILOT_LLM_PROVIDER) or OPENAI_API_KEY / ANTHROPIC_API_KEY / GEMINI_API_KEY."
         )
     if mode == "llm_rules" and not os.environ.get("GITHUB_TOKEN"):
         raise SystemExit(
@@ -295,6 +297,7 @@ def require_ai(mode: str) -> dict[str, str]:
             "an hour, and most cases would run without their release notes."
         )
     llm = LLMClient()
+    print(f"AI: {llm.provider}, {llm.model}", flush=True)
     try:
         llm.call("Reply with the word OK.", "OK?", max_tokens=64)
     except RuntimeError as exc:
@@ -629,7 +632,6 @@ def main(argv: list[str] | None = None) -> int:
     output.parent.mkdir(parents=True, exist_ok=True)
     if args.mode != "no_key":
         ai = require_ai(args.mode)
-        print(f"AI: {ai['provider']}, {ai['model']}", flush=True)
     meta = {
         **ai,
         "prompts_version": prompts.PROMPTS_VERSION,
